@@ -94,6 +94,7 @@ jevmory install --agent codex    # prints the Codex notify snippet (--yes patche
 jevmory ingest --scan            # finds this project's transcripts and ingests
 jevmory status                   # queued candidates, last ingest, errors
 jevmory recall                   # the top facts, as the hook injects them
+jevmory backfill --dry-run       # upgrading? preview said dates for older facts
 
 # or opt in to grading (needs $TYPESAFE_API_KEY):
 jevmory init --enable-grading    # per-project opt-in marker

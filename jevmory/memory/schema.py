@@ -18,6 +18,9 @@ of the original two-stage audit wrote back a timestamp on a memory
 match. Kept for compatibility: it is a legacy audit mark, not proof
 of correctness. Current matching never refreshes this field.
 
+``facts.said_at`` — when the newest source event was said. Added
+without a version bump (see ``_add_said_at``); NULL until known.
+
 ``schema_version`` is created by the FIRST migration, with an explicit
 branch for v1-era databases ("events table exists, no version row",
 review R7): the v1 events table is kept exactly as-is — its ``text``
@@ -76,7 +79,8 @@ CREATE TABLE IF NOT EXISTS facts (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   last_supported_at TEXT,
-  verified_at TEXT                        -- v3 vintage marker; NULL = never audited
+  verified_at TEXT,                       -- v3 vintage marker; NULL = never audited
+  said_at TEXT                            -- newest source event time; NULL = unknown
 )
 """
 
@@ -193,12 +197,29 @@ def create_all(conn: sqlite3.Connection) -> None:
         conn.execute(ddl)
 
 
-def _column_exists(
+def column_exists(
     conn: sqlite3.Connection, table: str, column: str
 ) -> bool:
     return any(
         row[1] == column for row in conn.execute(f"PRAGMA table_info({table})")
     )
+
+
+def _add_said_at(conn: sqlite3.Connection) -> None:
+    """Add ``facts.said_at`` without bumping the version.
+
+    ``migrate`` refuses a newer version, and ``connect_readonly`` demands
+    an exact one: a bump would lock older installs out of the shared store
+    and silence recall until the next write. Older code names its columns,
+    so an extra nullable one does not affect it.
+    """
+    if column_exists(conn, "facts", "said_at"):
+        return
+    # Hooks open stores concurrently: take the write lock, then look again.
+    conn.execute("BEGIN IMMEDIATE")
+    if not column_exists(conn, "facts", "said_at"):
+        conn.execute("ALTER TABLE facts ADD COLUMN said_at TEXT")
+    conn.commit()
 
 
 def _stamp(conn: sqlite3.Connection, version: int) -> None:
@@ -229,9 +250,10 @@ def migrate(conn: sqlite3.Connection) -> int:
         )
     elif version < SCHEMA_VERSION:
         # v2 -> v3 (2026-09-21): facts.verified_at vintage marker.
-        if not _column_exists(conn, "facts", "verified_at"):
+        if not column_exists(conn, "facts", "verified_at"):
             conn.execute("ALTER TABLE facts ADD COLUMN verified_at TEXT")
         create_all(conn)  # idempotent backstop for any missing table/index
         _stamp(conn, SCHEMA_VERSION)
     conn.commit()
+    _add_said_at(conn)
     return current_version(conn) or SCHEMA_VERSION

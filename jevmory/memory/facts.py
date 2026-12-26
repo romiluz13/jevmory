@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Sequence
 
+from jevmory.memory.schema import column_exists
 from jevmory.thresholds import (
     FTS_KEEP_TOP,
     FTS_RETRIEVE_K,
@@ -59,8 +60,45 @@ _FACT_COLUMNS = (
 )
 
 
+def _fact_columns(conn: sqlite3.Connection) -> str:
+    """The SELECT list. Read-only callers never migrate, so a store from
+    before ``said_at`` must still read."""
+    present = column_exists(conn, "facts", "said_at")
+    return f"{_FACT_COLUMNS}, {'said_at' if present else 'NULL AS said_at'}"
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _utc_stamp(ts: str | None) -> str | None:
+    """A transcript timestamp in the store's UTC format; None if unreadable."""
+    if not ts:
+        return None
+    try:
+        # Python 3.10's fromisoformat does not accept a trailing Z.
+        parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+    return parsed.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _latest_said(
+    conn: sqlite3.Connection, event_ids: Sequence[str]
+) -> str | None:
+    """When the newest of these source events was said, or None if unknown."""
+    stamps = []
+    for event_id in event_ids:
+        row = conn.execute(
+            "SELECT ts FROM events WHERE id = ?", (event_id,)
+        ).fetchone()
+        stamp = _utc_stamp(row[0]) if row else None
+        if stamp:
+            stamps.append(stamp)
+    return max(stamps, default=None)
 
 
 @dataclass(frozen=True)
@@ -82,6 +120,13 @@ class Fact:
     updated_at: str
     last_supported_at: str | None
     verified_at: str | None = None  # v3 vintage marker; None = never audited
+    said_at: str | None = None  # newest source event time; None = unknown
+
+    def dated(self) -> tuple[str, str]:
+        """The date to show and what it is: never call an import time "said"."""
+        if self.said_at:
+            return "said", self.said_at
+        return "recorded", self.last_supported_at or self.created_at
 
 
 def _row_to_fact(row: sqlite3.Row | tuple) -> Fact:
@@ -101,6 +146,7 @@ def _row_to_fact(row: sqlite3.Row | tuple) -> Fact:
         updated_at=row[12],
         last_supported_at=row[13],
         verified_at=row[14],
+        said_at=row[15],
     )
 
 
@@ -109,7 +155,7 @@ def _row_to_fact(row: sqlite3.Row | tuple) -> Fact:
 
 def get_fact(conn: sqlite3.Connection, fact_id: int) -> Fact | None:
     row = conn.execute(
-        f"SELECT {_FACT_COLUMNS} FROM facts WHERE id = ?", (fact_id,)
+        f"SELECT {_fact_columns(conn)} FROM facts WHERE id = ?", (fact_id,)
     ).fetchone()
     return _row_to_fact(row) if row else None
 
@@ -117,7 +163,7 @@ def get_fact(conn: sqlite3.Connection, fact_id: int) -> Fact | None:
 def active_facts(conn: sqlite3.Connection, project: str) -> list[Fact]:
     """Active facts of a project, insertion order (Phase B state / jevmory.md)."""
     rows = conn.execute(
-        f"SELECT {_FACT_COLUMNS} FROM facts "
+        f"SELECT {_fact_columns(conn)} FROM facts "
         "WHERE project = ? AND status = ? ORDER BY id",
         (project, STATUS_ACTIVE),
     ).fetchall()
@@ -127,7 +173,7 @@ def active_facts(conn: sqlite3.Connection, project: str) -> list[Fact]:
 def ask_facts(conn: sqlite3.Connection, project: str) -> list[Fact]:
     """Ask-status facts of a project, id order (expiry pass / rendering)."""
     rows = conn.execute(
-        f"SELECT {_FACT_COLUMNS} FROM facts "
+        f"SELECT {_fact_columns(conn)} FROM facts "
         "WHERE project = ? AND status = ? ORDER BY id",
         (project, STATUS_ASK),
     ).fetchall()
@@ -257,8 +303,8 @@ def add_fact(
             "INSERT INTO facts (project, claim, context, category, "
             "significance, confidence, status, source_event_ids, "
             "support_count, ask_seen_count, created_at, updated_at, "
-            "last_supported_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)",
+            "last_supported_at, said_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)",
             (
                 project,
                 claim,
@@ -271,6 +317,7 @@ def add_fact(
                 timestamp,
                 timestamp,
                 timestamp,  # first sighting counts as "last seen"
+                _latest_said(conn, source_event_ids),
             ),
         )
         fact_id = cursor.lastrowid
@@ -303,15 +350,18 @@ def bump_support(
     timestamp = now or _utc_now()
     if source_event_id in fact.source_event_ids:
         return fact  # already supported by this event — no double count
+    event_ids = [*fact.source_event_ids, source_event_id]
     with conn:
         conn.execute(
             "UPDATE facts SET support_count = ?, source_event_ids = ?, "
-            "last_supported_at = ?, updated_at = ? WHERE id = ?",
+            "last_supported_at = ?, updated_at = ?, "
+            "said_at = COALESCE(?, said_at) WHERE id = ?",
             (
                 fact.support_count + 1,
-                json.dumps([*fact.source_event_ids, source_event_id]),
+                json.dumps(event_ids),
                 timestamp,
                 timestamp,
+                _latest_said(conn, event_ids),
                 fact_id,
             ),
         )
@@ -488,6 +538,37 @@ def bump_ask(
     return fact.ask_seen_count + 1
 
 
+def backfill_said_at(
+    conn: sqlite3.Connection, *, project: str, dry_run: bool = False
+) -> list[tuple[Fact, str]]:
+    """Fill ``said_at`` where it is NULL, from each fact's source events.
+
+    Returns (fact, date) for the facts that could be dated. Writes only
+    ``said_at``; a dry run writes nothing and works on a read-only store.
+    """
+    with conn:
+        if not dry_run:
+            # read and write under one write lock: hooks keep running
+            conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            f"SELECT {_fact_columns(conn)} FROM facts "
+            "WHERE project = ? ORDER BY id",
+            (project,),
+        ).fetchall()
+        changes = []
+        for fact in map(_row_to_fact, rows):
+            if fact.said_at is None:
+                stamp = _latest_said(conn, fact.source_event_ids)
+                if stamp:
+                    changes.append((fact, stamp))
+        if not dry_run:
+            conn.executemany(
+                "UPDATE facts SET said_at = ? WHERE id = ? AND said_at IS NULL",
+                [(stamp, fact.id) for fact, stamp in changes],
+            )
+    return changes
+
+
 # --- code-level dedupe (zero Jev spend) ---------------------------------------
 
 
@@ -532,7 +613,7 @@ def find_code_duplicate(
     """
     normalized = normalize_claim(claim)
     for row in conn.execute(
-        f"SELECT {_FACT_COLUMNS} FROM facts WHERE status = ? ORDER BY id",
+        f"SELECT {_fact_columns(conn)} FROM facts WHERE status = ? ORDER BY id",
         (STATUS_ACTIVE,),
     ):
         fact = _row_to_fact(row)
@@ -571,7 +652,7 @@ def retrieve_similar(
     ids = [row[0] for row in rows]
     placeholders = ",".join("?" * len(ids))
     fact_rows = conn.execute(
-        f"SELECT {_FACT_COLUMNS} FROM facts "
+        f"SELECT {_fact_columns(conn)} FROM facts "
         f"WHERE id IN ({placeholders}) AND status = ?",
         (*ids, STATUS_ACTIVE),
     ).fetchall()

@@ -76,7 +76,8 @@ class RenderRecallTest(RecallTestCase):
         self.assertIn("remembered facts for proj", lines[0])
         self.assertIn("We use uv, never pip.", lines[1])
         self.assertIn("conf", lines[1])
-        self.assertIn("said 2026-09-19", lines[1])
+        # no source event in this store, so no "said" date to claim
+        self.assertIn("recorded 2026-09-19", lines[1])
         self.assertIn("jevmory.md", lines[-1])
 
     def test_limit_caps_fact_lines(self):

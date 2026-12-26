@@ -7,6 +7,8 @@ All notable changes to this project are documented in this file.
 - Restrict automatic deduplication and audit anchors to normalized whole-claim equality. Negations and changed conditions require semantic comparison.
 - Rename the deterministic audit keyword from `VERIFIED` to `MATCHED`; matching stored memory no longer refreshes `verified_at`. Old timestamps display as legacy audit marks, and recalled confidence is labeled durability confidence.
 - Validate returned Choice options and Score levels against the caller's criteria in both the real and fake judgment clients.
+- `said` is now the date the statement was said in the transcript, not the date it was imported (#1). The store gains one nullable column, `facts.said_at`; the schema version stays 3, so older installs keep working. A fact whose date is unknown reads `recorded <date>`. `jevmory.md` adds the year for other years, and `distill` now shows the stale badge.
+- Add `jevmory backfill [--dry-run]` to date existing facts from their source events. It writes only `said_at`, and only where it is empty. `jevmory status` says when there is something to backfill.
 - Open MCP and SessionStart recall connections read-only. Incompatible schemas require an explicit compatible CLI migration; recall never upgrades them. Normal WAL reads still see committed changes.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
