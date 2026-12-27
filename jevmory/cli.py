@@ -667,7 +667,8 @@ def _cmd_backfill(args, stdin_text: str | None) -> int:
         label, shown = fact.dated()
         print(
             f"  fact {fact.id}: said {stamp[:10]} "
-            f"(now shows {label} {shown[:10]})  {claim[:60]}"
+            f"({'now shows' if args.dry_run else 'was'} {label} {shown[:10]})"
+            f"  {claim[:60]}"
         )
     if args.dry_run:
         print(

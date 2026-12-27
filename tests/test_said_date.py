@@ -236,6 +236,8 @@ class BackfillTest(SaidDateTestCase):
             )
         out = self.run_cli("backfill", "--dry-run")
         self.assertIn("(now shows recorded 2026-11-20)", out)
+        # once written, that date is no longer what recall shows
+        self.assertIn("(was recorded 2026-11-20)", self.run_cli("backfill"))
 
     def test_nothing_can_write_between_backfill_reading_and_writing(self):
         other = sqlite3.connect(store_path(str(self.project)), timeout=0)
