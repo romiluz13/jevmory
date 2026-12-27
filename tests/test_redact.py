@@ -12,6 +12,7 @@ of them is a real credential.
 from __future__ import annotations
 
 import base64
+import time
 import unittest
 
 from jevmory.ingestion.redact import redact, redactions_in
@@ -126,9 +127,17 @@ class SecretPatternCorpusTest(unittest.TestCase):
         )
 
     def test_credential_assignment_short_value_not_redacted(self):
-        # < 8 chars of value is not confidently a secret
+        # < 8 chars of value is not confidently a secret...
         self.assertEqual(redact("password=short"), "password=short")
-        self.assertEqual(redact("pwd=abc123"), "pwd=abc123")
+        self.assertEqual(redact("token=abc123"), "token=abc123")
+
+    def test_short_password_with_a_digit_is_redacted(self):
+        # ...except that people do pick short passwords.
+        self.assertEqual(redact("pwd=abc123"), "pwd=[redacted:credential]")
+        self.assertEqual(
+            redact("DB_PASSWORD=" + "hunt" + "er2"),
+            "DB_PASSWORD=[redacted:credential]",
+        )
 
     def test_credential_assignment_stops_at_url_separator(self):
         self.assertEqual(
@@ -193,6 +202,177 @@ class SecretPatternCorpusTest(unittest.TestCase):
             "/Users/dev/example/pyproject.toml are fine."
         )
         self.assertEqual(redact(text), text)
+
+
+class PasswordInASentenceTest(unittest.TestCase):
+    def test_password_with_a_digit_is_redacted(self):
+        self.assertEqual(
+            redact("the staging password is Wint" + "er2024! for now"),
+            "the staging password=[redacted:credential] for now",
+        )
+
+    def test_statement_about_passwords_is_not(self):
+        text = "the password is hashed, and a password is 12 characters or more"
+        self.assertEqual(redact(text), text)
+
+
+class CompoundNameTest(unittest.TestCase):
+    """Credentials named the way configuration files really name them."""
+
+    VALUE = "Zq9" + "example" + "Value7"
+
+    def assert_gone(self, text, value=None):
+        out = redact(text)
+        self.assertNotIn(value or self.VALUE, out, text)
+        self.assertIn("[redacted:", out)
+        self.assertEqual(redact(out), out, "not idempotent")
+        return out
+
+    def test_env_style_names(self):
+        for name in (
+            "DB_PASSWORD", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY",
+            "SECRET_KEY_BASE", "STRIPE_KEY", "GITHUB_TOKEN_2", "SMTP_PASS",
+            "PGPASSWORD",
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    self.assert_gone(f"export {name}={self.VALUE} now"),
+                    f"export {name}=[redacted:credential] now",
+                )
+
+    def test_config_style_names(self):
+        for text in (
+            f"client_secret: {self.VALUE}",
+            f"clientSecret: '{self.VALUE}'",
+            f"db_password = {self.VALUE}",
+            f"access-token: {self.VALUE}",
+            f"private_key := \"{self.VALUE}\"",
+            f"API key: {self.VALUE}",
+            f"`DB_PASSWORD`: `{self.VALUE}`",
+            f'{{"db_password": "{self.VALUE}"}}',
+            f'{{\\"db_password\\": \\"{self.VALUE}\\"}}',
+            f"mysql --password {self.VALUE}",
+        ):
+            with self.subTest(text):
+                self.assert_gone(text)
+
+    def test_value_with_awkward_characters_leaves_no_tail(self):
+        for value in ("ab&" + self.VALUE, "ab[1]" + self.VALUE,
+                      "$" + self.VALUE + "#!]"):
+            with self.subTest(value):
+                out = self.assert_gone(f"DB_PASSWORD={value}")
+                self.assertEqual(out, "DB_PASSWORD=[redacted:credential]")
+
+    def test_quoted_value_with_escapes_or_no_closing_quote(self):
+        self.assert_gone(f'password="a\\"{self.VALUE}"')
+        self.assert_gone(f'password="{self.VALUE}')
+
+
+class AddressCredentialTest(unittest.TestCase):
+    PASSWORD = "Pw" + "9example"
+
+    def test_credentials_in_connection_addresses(self):
+        for scheme in ("mongodb+srv", "postgresql", "redis", "https"):
+            with self.subTest(scheme):
+                out = redact(f"use {scheme}://app:{self.PASSWORD}@db.example.net/x ok")
+                self.assertEqual(
+                    out,
+                    f"use {scheme}://[redacted:credential]@db.example.net/x ok",
+                )
+                self.assertEqual(redact(out), out)
+
+    def test_password_holding_an_at_sign_or_slash(self):
+        for password in ("p@" + self.PASSWORD, "p/" + self.PASSWORD):
+            with self.subTest(password):
+                self.assertNotIn(
+                    self.PASSWORD, redact(f"mongodb://app:{password}@h.example/x")
+                )
+
+    def test_no_user_name(self):
+        self.assertNotIn(
+            self.PASSWORD, redact(f"redis://:{self.PASSWORD}@cache.example:6379")
+        )
+
+    def test_basic_authorization_header(self):
+        encoded = base64.b64encode(b"ab:cd").decode()
+        out = redact(f"Authorization: Basic {encoded}")
+        self.assertEqual(out, "Authorization: [redacted:authorization]")
+
+    def test_ordinary_addresses_untouched(self):
+        for text in (
+            "open http://localhost:3000/@vite/client in the browser",
+            "clone ssh://git@github.com/acme/app.git first",
+            "mail dev@example.com, or see https://example.com/a:b/@scope/pkg",
+        ):
+            self.assertEqual(redact(text), text)
+
+
+class VendorTokenTest(unittest.TestCase):
+    def test_slack(self):
+        for token in (
+            "xox" + "b-1234567890-abcdefghij",
+            "xox" + "p-1234567890-abcdefghij",
+            "xap" + "p-1-A123-456-abcdef",
+        ):
+            self.assertEqual(redact(f"slack {token} ok"),
+                             "slack [redacted:slack-token] ok")
+
+    def test_slack_webhook(self):
+        path = "T0000/B0000/" + "abcDEFghiJKL"
+        out = redact(f"post to https://hooks.slack.com/services/{path}")
+        self.assertNotIn("abcDEFghiJKL", out)
+
+    def test_google(self):
+        for token in (
+            "AIz" + "a" + "Sy_example-example-example-examplex",
+            "GOC" + "SPX-example-example-example",
+            "ya2" + "9.a0example-example_example",
+        ):
+            self.assertEqual(redact(f"google {token} ok"),
+                             "google [redacted:google-key] ok")
+
+    def test_other_vendors(self):
+        for token in (
+            "sk_" + "live_examplekeyexample",
+            "github" + "_pat_11EXAMPLE_exampleexampleexample",
+            "glp" + "at-exampleexample-example",
+            "np" + "m_" + "x" * 36,
+            "h" + "f_" + "x" * 34,
+        ):
+            with self.subTest(token):
+                self.assertEqual(redact(f"key {token} ok"),
+                                 "key [redacted:secret-key] ok")
+
+    def test_private_key_block_cut_off_before_its_end(self):
+        out = redact(f"see\n{PEM_HEADER}\nMIIFakeBody\nshortTail")
+        self.assertEqual(out, "see\n[redacted:private-key]")
+
+
+class OrdinaryProseTest(unittest.TestCase):
+    """What a coding project says about credentials is not a credential."""
+
+    def test_untouched(self):
+        for text in (
+            "Passwords are hashed with bcrypt; never log a password.",
+            "The password policy: rotate every quarter.",
+            "Set max_tokens=4096 and BATCH_TOKEN_BUDGET = 28_000.",
+            "The tokenizer: use the slow one. Token::parse_header is deprecated.",
+            "primary_key: customer_identifier, partition_key=customer_id",
+            "OAuth: implemented in the gateway, not in each service.",
+            "The author: whoever opened the pull request.",
+            "Store the API key in the shell, never in .env files.",
+            "Pass --token before --verbose; the secret stays in the vault.",
+            "We chose Slack over email, and Google sign-in over passwords.",
+            "Basic authentication is off; use the skeleton_key_test_helper.",
+        ):
+            with self.subTest(text):
+                self.assertEqual(redact(text), text)
+
+    def test_long_input_stays_fast(self):
+        for unit in ("a", "KEY_", "password ", "://a:", "--token-", "secret='"):
+            started = time.process_time()
+            redact(unit * (200_000 // len(unit)))
+            self.assertLess(time.process_time() - started, 5, unit)
 
 
 class RedactionCountTest(unittest.TestCase):

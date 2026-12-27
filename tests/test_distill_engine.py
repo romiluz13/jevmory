@@ -130,6 +130,19 @@ class DistillEngineTest(unittest.TestCase):
             "SELECT COUNT(*) FROM events WHERE graded_at IS NULL"
         ).fetchone()[0]
 
+    # --- statements stored before the redaction patterns widened ---------------
+
+    def test_statement_stored_under_older_patterns_is_graded_redacted(self):
+        # Its stored id hashes the old text; the redacted-again text must
+        # not make it look like a statement nobody queued.
+        secret = "Zq9" + "exampleValue7"
+        self.add_event(f"Always start the API with DB_PASSWORD={secret} set.")
+        client = FakeJev()
+        report = self.distill(client)
+        self.assertEqual(report.candidates_graded, 1)
+        self.assertNotIn(secret, json.dumps(client.requests[0][0]))
+        self.assertNotIn(secret, report.facts[0].claim)
+
     # --- privacy gate --------------------------------------------------------
 
     def test_opposite_policy_is_compared_not_counted_as_support(self):

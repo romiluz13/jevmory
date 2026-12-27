@@ -10,7 +10,7 @@ fact is a **verbatim quote** graded by [TypeSafe Jev](https://typesafe.ai)'s
 calibrated confidence — and every number has a receipt.
 
 ```sh
-jevmory audit MEMORY.md
+python3 demo/run_demo.py
 ```
 
 ```
@@ -23,6 +23,11 @@ LINE  VERDICT      CONF  SUPP  CONTRA  CLAIM
 
 receipts: run 1 · 1 api calls · 838 tokens · evidence: 0 facts, 6 statements
 ```
+
+This is the scripted demo: its grades and token count are fixed in
+`demo/run_demo.py`, not measured. `jevmory audit MEMORY.md` prints the same
+kind of report about your own memory file. No accuracy result for a live
+model is published yet.
 
 ## The problem
 
@@ -41,7 +46,7 @@ that evidence, verdict by verdict.
   be wrong or outdated; provenance does not establish truth.
 - 🔌 **Agent-agnostic** — a one-command Claude Code plugin, an MCP
   server (`status` / `recall` / `fact`) for Codex CLI, Cursor, and any
-  MCP client, and Codex notify hooks. Same store, same receipts.
+  MCP client, and a Codex `Stop` hook. Same store, same receipts.
 - 🛡️ **Local by architecture** — Python 3 stdlib only, per-project
   SQLite, secrets redacted at rest before storage, and grading gated
   behind an explicit per-project opt-in. No opt-in → nothing leaves.
@@ -51,10 +56,11 @@ that evidence, verdict by verdict.
 
 ## Quickstart
 
-Requires Python ≥3.10 and nothing else — stdlib only, no pip deps.
+Requires Python ≥3.10. jevmory itself needs no other package, but the
+`jevmory` command has to be installed: by the Claude Code plugin, or by you.
 
-**Plug-and-play with Claude Code** (no pip install — the plugin is
-self-contained; the repo is both marketplace and plugin):
+**Claude Code plugin** (self-contained; the repo is both marketplace and
+plugin):
 
 ```sh
 /plugin marketplace add romiluz13/jevmory
@@ -66,43 +72,58 @@ locally, a SessionStart hook that injects this project's top remembered
 facts into context (fresh sessions, resumes, and post-compaction restarts
 alike), the three read-only MCP memory tools, the `/jevmory:memory`
 command, and a `jevmory` CLI on the Bash tool PATH — all vendored from
-the plugin's own copy of the package. Remove it with
+the plugin's own copy of the package. Recall and the MCP tools have nothing
+to show until you enable grading (below). Remove the plugin with
 `/plugin uninstall jevmory`.
 
-**Any MCP agent** (Codex CLI, Cursor, …) — add the stdio memory server:
+**The command, for any other agent.** jevmory is not on PyPI; install it from
+GitHub with either tool:
 
 ```sh
-jevmory mcp        # or: python3 -m jevmory.mcp
+uv tool install git+https://github.com/romiluz13/jevmory
+pipx install git+https://github.com/romiluz13/jevmory
 ```
 
-Point your agent at it as a stdio MCP server
-(`command: python3`, `args: ["-m", "jevmory.mcp"]`). Three read-only,
-fully local tools; no API key, no egress — grading stays in the CLI
-where the opt-in gate lives.
+From a clone, run `uv tool install .` or `pipx install .` in it instead. To try
+it without installing, run `python3 -m jevmory` inside the clone.
 
-**From source:**
+**Codex CLI**:
 
 ```sh
-git clone https://github.com/romiluz13/jevmory && cd jevmory
+codex mcp add jevmory -- jevmory mcp      # the memory tools
+jevmory install --agent codex --yes       # the Stop hook, in ~/.codex/hooks.json
+```
 
-# in your project:
+Then run `/hooks` in Codex and trust the hook; Codex skips it until you do. The
+hook follows [Codex's documented input](https://learn.chatgpt.com/docs/hooks) and
+is tested with it, not yet inside a real Codex session. If `jevmory status`
+shows no ingest, use `jevmory ingest --scan`.
+
+**Any other MCP agent** (Cursor, …) — add a stdio server with
+`command: jevmory`, `args: ["mcp"]`. Three read-only, fully local tools; no
+API key, no egress — grading stays in the CLI where the opt-in gate lives.
+
+**Then, in your project:**
+
+```sh
 jevmory init                     # setup; the store appears on first ingest
-jevmory install --agent claude   # prints the Claude Code SessionEnd hook JSON
-jevmory install --agent codex    # prints the Codex notify snippet (--yes patches config)
+jevmory install --agent claude   # prints the SessionEnd hook; --yes adds it (not needed with the plugin)
+jevmory install --agent codex    # prints the Stop hook; --yes adds it to ~/.codex/hooks.json
 
-# stay fully local (nothing ever leaves):
-jevmory ingest --scan            # finds this project's transcripts and ingests
-jevmory status                   # queued candidates, last ingest, errors
-jevmory recall                   # the top facts, as the hook injects them
-jevmory backfill --dry-run       # upgrading? preview said dates for older facts
+# local, always:
+jevmory ingest --scan            # finds this project's transcripts and stores them
+jevmory status                   # queued statements, last ingest, errors
+jevmory distill --offline        # preview with made-up grades; saves nothing
 
-# or opt in to grading (needs $TYPESAFE_API_KEY):
+# statements become facts only by grading: opt in (needs $TYPESAFE_API_KEY)
 jevmory init --enable-grading    # per-project opt-in marker
-jevmory distill                  # grade queued candidates
+jevmory distill                  # grade queued statements, write jevmory.md
+jevmory recall                   # the top facts, as the hook injects them
 jevmory audit MEMORY.md          # receipts for every memory line
 jevmory resolve <id>             # answer a contradiction question
+jevmory backfill --dry-run       # upgrading? preview said dates for older facts
 
-# closed network? run grading against a local server (no key):
+# closed network? opt in, then grade against a local server (no key):
 jevmory audit MEMORY.md --backend kev   # jaredpalmer/kev on localhost
 ```
 
@@ -117,16 +138,16 @@ python3 demo/run_demo.py
 
 A planted-error fixture: `demo/MEMORY.md` has 5 memory lines — 3 with
 planted errors contradicted by the evidence in `demo/transcript.jsonl`.
-Judgments are pinned offline, so the errors are guaranteed present and
-the demo costs nothing. The live `jevmory audit` produces exactly the
-output shown above, with real Jev judgments behind the numbers.
+Judgments are scripted, so the errors are always found and the demo costs
+nothing. It prints the report at the top of this page; it shows what a report
+looks like, not how well a real model does.
 
 ## How it works
 
 ```mermaid
 flowchart LR
     CC["Claude Code<br/>(SessionEnd hook)"] -->|redacted at rest| DB[("per-project SQLite<br/>+ FTS")]
-    CX["Codex CLI<br/>(notify hook)"] -->|redacted at rest| DB
+    CX["Codex CLI<br/>(Stop hook)"] -->|redacted at rest| DB
     DB -->|"distill: opt-in Jev grading"| J["raw judgments<br/>(receipts)"]
     J --> F["facts:<br/>verbatim quotes"]
     F --> MD["jevmory.md<br/>(project root)"]
@@ -147,6 +168,11 @@ durability. `jevmory.md` lands at the project root — grouped by category,
 ordered by significance and durability confidence, sentinel-guarded against
 silent overwrites.
 
+`ingest --scan` takes only sessions that started in the project's folder, or
+in a subfolder of the same git repository. A nested repository is another
+project, and so is every folder below one that is not a repository. To file
+a session elsewhere, name it: `jevmory ingest --transcript PATH --project DIR`.
+
 MCP and SessionStart recall open the database read-only and never migrate
 its schema. Upgrade an older store explicitly with `jevmory status --project
 /path/to/project` using a compatible CLI. SQLite may manage WAL sidecars;
@@ -159,29 +185,32 @@ Design laws and domain model: [docs/DOMAIN.md](docs/DOMAIN.md).
 
 - **Fully local mode** — just never run `init --enable-grading`.
   Everything else (ingest, status, scan, recall, MCP) is local by
-  architecture. No marker → candidates queue; `jevmory status` says so.
+  architecture. Statements then wait ungraded, so there are no facts to
+  recall yet; `jevmory status` says so.
 - **What leaves, and what never does** — the exact egress surface, the
   redaction list, and the honest caveat about verbatim quotes:
   [docs/PRIVACY.md](docs/PRIVACY.md).
 - **Closed networks** — `--backend kev` grades against a local
   wire-compatible server (`$JEVMORY_KEV_ENDPOINT`, default
   `127.0.0.1:8009`); no key, no egress, opt-in still required.
-- **Benchmarks** — budget-capped live smoke and the planted-truth
-  fidelity benchmark: [docs/benchmarks/live-smoke.md](docs/benchmarks/live-smoke.md).
+- **Benchmarks** — the planted-truth benchmark covers only the offline part
+  so far; the live result is pending:
+  [docs/benchmarks/fidelity.md](docs/benchmarks/fidelity.md). How to run it:
+  [docs/benchmarks/live-smoke.md](docs/benchmarks/live-smoke.md).
 
 ## Status
 
-**Active.** 624 offline tests (the same `python -m unittest discover`
+**Active.** 687 offline tests (the same `python -m unittest discover`
 CI runs on 3.10–3.13) — no network, no API key, FakeJev including
-adversarial mode. Modules M0–M7 complete; pipeline live-verified against
-the real Jev API (probe, capped distill, audit). v0.2: two-stage audit
+adversarial mode. Modules M0–M7 complete. v0.2: two-stage audit
 with deterministic memory matching, vintage receipts, and the `kev`
 local grading backend. v0.3: plug-and-play — a self-contained Claude Code
 plugin (marketplace + hooks + MCP tools + command), an agent-agnostic MCP
 server for Codex/Cursor, and SessionStart recall injection; both plugin
 manifests pass `claude plugin validate --strict`. v0.4: "said" is the date a
 statement was made, not graded (`jevmory backfill` dates older facts), and
-MCP and SessionStart recall are read-only.
+MCP and SessionStart recall are read-only. v0.4.1: fixes to the MCP
+handshake, Codex capture, redaction, project separation and `--offline`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved, and
 [CHANGELOG.md](CHANGELOG.md) for history.

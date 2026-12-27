@@ -11,7 +11,7 @@ Composes the M2/M3/M4 layers into one run:
 3. STAGE 2 — everything unanchored: assemble the evidence pool (the
    ``AUDIT_EVIDENCE_FACTS`` most recent active facts and the
    ``AUDIT_EVIDENCE_STATEMENTS`` most recently ingested statements,
-   both already redacted at rest), plan Phase C batches (greedy,
+   both redacted and cut to short quotes), plan Phase C batches (greedy,
    evidence shared across requests);
 4. ask the client (``JevClient`` live, ``FakeJev`` offline — anything
    with an ``ask(state, questions)`` method);
@@ -31,7 +31,7 @@ M6) owns exit codes and messaging. Nothing is silently swallowed.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, Callable, Mapping, Sequence
 
 from jevmory.audit.anchor import anchor_map
@@ -47,8 +47,11 @@ from jevmory.audit.rules import (
     count_dispositions,
     line_verdict,
 )
+from jevmory.ingestion.extract import truncate
+from jevmory.ingestion.redact import redact, redact_document
 from jevmory.judgment.batch import Batch
 from jevmory.judgment.errors import JevError
+from jevmory.judgment.tokens import json_chars
 from jevmory.memory.facts import (
     active_facts,
     finish_run,
@@ -57,7 +60,10 @@ from jevmory.memory.facts import (
 )
 from jevmory.thresholds import (
     AUDIT_EVIDENCE_FACTS,
+    AUDIT_EVIDENCE_MAX_CHARS,
     AUDIT_EVIDENCE_STATEMENTS,
+    AUDIT_EVIDENCE_TOKENS,
+    CHARS_PER_TOKEN,
 )
 
 # Anything shaped like JevClient / FakeJev: an ``ask(state, questions)``.
@@ -75,7 +81,16 @@ def run_audit(
     now: str | None = None,
 ) -> AuditReport:
     """Audit one memory file against the project's store. See module docstring."""
-    lines = parse_memory_file(memory_file_text)
+    # Before parsing, for secrets that span lines or lose their shape with
+    # the markup; and after, for those the markup was hiding.
+    lines = [
+        replace(
+            line,
+            text=redact(line.text),
+            section=line.section and redact(line.section),
+        )
+        for line in parse_memory_file(redact_document(memory_file_text))
+    ]
     if not lines:
         # zero spend: no run row, no api calls, empty report
         return build_report(
@@ -149,14 +164,22 @@ def run_audit(
     )
 
 
+def _quote(text: str) -> str:
+    return truncate(redact(text), AUDIT_EVIDENCE_MAX_CHARS)
+
+
 def _evidence_pool(
     conn: sqlite3.Connection, project: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The evidence: most recent active facts + most recent statements.
 
-    Both redacted at rest already (invariant 6). Most recent = highest
+    Redacted at rest (invariant 6) and once more here, for text stored
+    under older patterns. Most recent = highest
     fact id / highest events rowid (ingest order); presented oldest
-    first so the state reads chronologically.
+    first so the state reads chronologically. Each quote is cut to
+    ``AUDIT_EVIDENCE_MAX_CHARS``, and the oldest go while the pool is over
+    ``AUDIT_EVIDENCE_TOKENS`` (text outside ASCII serializes up to 12 times
+    its length).
     """
     fact_rows = conn.execute(
         "SELECT id, claim FROM facts "
@@ -164,7 +187,10 @@ def _evidence_pool(
         "ORDER BY id DESC LIMIT ?",
         (project, AUDIT_EVIDENCE_FACTS),
     ).fetchall()
-    facts = [{"id": row[0], "text": row[1]} for row in reversed(fact_rows)]
+    facts = [
+        {"id": row[0], "text": _quote(row[1])}
+        for row in reversed(fact_rows)
+    ]
 
     statement_rows = conn.execute(
         "SELECT id, role, text, ts FROM events "
@@ -173,9 +199,18 @@ def _evidence_pool(
         (project, AUDIT_EVIDENCE_STATEMENTS),
     ).fetchall()
     statements = [
-        {"id": row[0], "role": row[1], "text": row[2], "ts": row[3]}
+        {
+            "id": row[0],
+            "role": row[1],
+            "text": _quote(row[2]),
+            "ts": row[3],
+        }
         for row in reversed(statement_rows)
     ]
+    while json_chars([facts, statements]) > (
+        AUDIT_EVIDENCE_TOKENS * CHARS_PER_TOKEN
+    ):
+        (statements if len(statements) >= len(facts) else facts).pop(0)
     return facts, statements
 
 

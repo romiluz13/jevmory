@@ -23,9 +23,9 @@ Privacy by architecture (PLAN #4) is enforced here, at the boundary:
   ``http://127.0.0.1:8009``) — no key, no external egress; the marker
   is still required, and receipts are experimental (see
   ``jevmory/judgment/client.py``);
-- ``--offline`` swaps in FakeJev (simulated, decisive) so the whole
-  pipeline runs with zero network and no marker: the opt-in gate
-  guards API egress, not local computation.
+- ``--offline`` previews the pipeline with FakeJev's made-up grades, no
+  network and no marker: the opt-in gate guards API egress, not local
+  computation. It works on a copy in memory and saves nothing.
 
 Exit codes: 0 success (including "nothing to do"), 1 clean failure
 (bad args print usage via argparse and exit 2). The hook entry point
@@ -38,8 +38,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
+import shlex
+import shutil
+import sqlite3
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -73,7 +76,11 @@ from jevmory.ingestion.eventlog import (
 )
 from jevmory.ingestion.extract import candidates_from_statements
 from jevmory.ingestion.redact import redactions_in
-from jevmory.ingestion.scan import detect_source, discover_transcripts
+from jevmory.ingestion.scan import (
+    belongs_to_project,
+    detect_source,
+    discover_transcripts,
+)
 from jevmory.judgment.client import (
     DEFAULT_ENDPOINT,
     KEV_ENDPOINT,
@@ -84,6 +91,7 @@ from jevmory.judgment.errors import JevError
 from jevmory.judgment.fake import MODE_NORMAL, FakeJev
 from jevmory.mcp import serve as mcp_serve
 from jevmory.memory.facts import ask_facts, backfill_said_at
+from jevmory.memory.simulated import withdraw_simulated, withdrawn_count
 from jevmory.memory.schema import (
     SchemaVersionError,
     connect,
@@ -91,6 +99,7 @@ from jevmory.memory.schema import (
     migrate,
 )
 from jevmory.recall import render_recall
+from jevmory.thresholds import AUDIT_LINE_MAX_CHARS
 
 # Payload keys the hook recognizes (kept in sync with jevmory.hook).
 HOOK_CWD_KEYS = ("cwd", "project_dir", "working_directory", "workspace", "workspace_root")
@@ -107,11 +116,11 @@ HOOK_SESSION_KEYS = ("session_id", "session", "sessionId")
 _ENABLE_GRADING_HINT = (
     "grading is off for this project — events queue locally forever.\n"
     "  enable:  jevmory init --enable-grading\n"
-    "  stay local (no API ever):  jevmory distill --offline"
+    "  then grade with TypeSafe, or on this machine with --backend kev"
 )
 _KEY_HINT = (
-    "$TYPESAFE_API_KEY is not set — grading needs it, or use --offline,\n"
-    "  or --backend kev (a local wire-compatible server, no key needed)"
+    "$TYPESAFE_API_KEY is not set — grading needs it, or use\n"
+    "  --backend kev (a local wire-compatible server, no key needed)"
 )
 
 _BACKENDS = ("typesafe", "kev")
@@ -163,13 +172,31 @@ def _open_store(project_dir: str):
     path = store_path(project_dir)
     conn = connect(path)
     migrate(conn)
+    withdraw_simulated(conn)
     return conn
 
 
-def _offline_client() -> FakeJev:
-    # Normal mode: decisive answers, so the offline pipeline produces a
-    # real jevmory.md and a real report (the demo of shapes, not of doubt).
-    return FakeJev(mode=MODE_NORMAL)
+_OFFLINE_BANNER = (
+    "SIMULATED: every grade below is made up by a stand-in (FakeJev). "
+    "Nothing leaves this machine, and nothing is saved."
+)
+
+
+def _open_offline(project_dir: str):
+    """The stand-in client and a throwaway copy of the store for it to
+    write in, so that no made-up grade can pass for a real one."""
+    conn = sqlite3.connect(":memory:")
+    path = store_path(project_dir)
+    if path.exists():
+        source = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            source.backup(conn)
+        finally:
+            source.close()
+    migrate(conn)
+    withdraw_simulated(conn)
+    # Normal mode: decisive answers (the demo of shapes, not of doubt).
+    return FakeJev(mode=MODE_NORMAL), conn
 
 
 def _parse_transcript(path: str, agent: str | None):
@@ -204,9 +231,10 @@ def _cmd_init(args, stdin_text: str | None) -> int:
         print(f"marker:   {marker} (created)")
         print(
             "you have opted in: `jevmory distill` and `jevmory audit` may send\n"
-            "  redacted candidate text + surrounding context to the TypeSafe Jev\n"
-            "  API (api.typesafe.ai) for grading. Remove the marker file any time\n"
-            "  to stop all egress; queued events are kept."
+            "  redacted quotes from sessions, remembered facts and the audited\n"
+            "  memory file to the TypeSafe Jev API (api.typesafe.ai) for grading;\n"
+            "  SECURITY.md lists every field. Remove the marker file any time to\n"
+            "  stop all egress; queued events are kept."
         )
     else:
         print(f"marker:   {marker} (absent)")
@@ -269,7 +297,7 @@ def _ingest_scan(args) -> int:
     if not found:
         print(
             f"no transcripts found for {project}\n"
-            "looked in (first 64KB of each *.jsonl, matching the project path):\n"
+            "looked in (first 64KB of each *.jsonl, for the folder it records):\n"
             f"  {default_home() / '.claude' / 'projects'}\n"
             f"  {default_home() / '.codex' / 'sessions'}\n"
             f"  {default_home() / '.factory' / 'sessions'}"
@@ -285,6 +313,12 @@ def _ingest_scan(args) -> int:
                 "droid": parse_droid_transcript,
             }[item.source]
             parsed = parser(item.path)
+            if not belongs_to_project(parsed.cwd, project):
+                print(
+                    f"  skip {item.path}: its session started in "
+                    f"{parsed.cwd}, not this project"
+                )
+                continue
             result = EventLog.for_project(project).append(parsed)
         except (OSError, ValueError) as exc:
             print(f"  skip {item.path}: {exc}")
@@ -299,7 +333,7 @@ def _ingest_scan(args) -> int:
         f"transcripts: {len(found)}   inserted: {total_inserted}   "
         f"duplicates: {total_ignored}"
     )
-    print("next: jevmory distill --offline   (local simulation, no API)")
+    print("next: jevmory status   (statements wait here until you enable grading)")
     return 0
 
 
@@ -372,12 +406,12 @@ def _cmd_distill(args, stdin_text: str | None) -> int:
     if not Path(project).is_dir():
         return _fail(f"project dir {project} does not exist")
     slug = project_slug(project)
-    conn = _open_store(project)
 
     if args.offline:
-        client = _offline_client()
-        print("offline: simulated grading (FakeJev) — nothing leaves this machine")
+        client, conn = _open_offline(project)
+        print(_OFFLINE_BANNER)
     else:
+        conn = _open_store(project)
         try:
             backend = _backend_choice(getattr(args, "backend", None))
         except ValueError as exc:
@@ -408,22 +442,23 @@ def _cmd_distill(args, stdin_text: str | None) -> int:
         )
 
     artifact = Path(project) / "jevmory.md"
-    try:
-        write_jevmory(
-            artifact,
-            render_jevmory(
-                report.facts,
-                report.ask_pairs,
-                now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                sessions_by_fact=dict(report.sessions_by_fact),
-            ),
-            force=args.force,
-        )
-    except SentinelError:
-        return _fail(
-            f"{artifact} exists without a jevmory sentinel; pass --force to "
-            "overwrite it"
-        )
+    if not args.offline:
+        try:
+            write_jevmory(
+                artifact,
+                render_jevmory(
+                    report.facts,
+                    report.ask_pairs,
+                    now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    sessions_by_fact=dict(report.sessions_by_fact),
+                ),
+                force=args.force,
+            )
+        except SentinelError:
+            return _fail(
+                f"{artifact} exists without a jevmory sentinel; pass --force to "
+                "overwrite it"
+            )
 
     if report.run_id is None:
         print("nothing to grade: no pending events and no open asks")
@@ -437,7 +472,13 @@ def _cmd_distill(args, stdin_text: str | None) -> int:
         print(f"asks:         {list(report.asks)} — resolve with jevmory resolve <id>")
     if report.near_misses:
         print(f"near-misses:  {report.near_misses} (durability 0.5–gate; surfaced, never silent)")
-    print(f"api:          {report.api_calls} calls, {report.usage_tokens} tokens (simulated)" if args.offline else f"api:          {report.api_calls} calls, {report.usage_tokens} tokens")
+    if args.offline:
+        print(
+            "SIMULATED: nothing was saved. No fact, no receipt and no "
+            "jevmory.md; the statements still wait for real grading"
+        )
+        return 0
+    print(f"api:          {report.api_calls} calls, {report.usage_tokens} tokens")
     print(f"jevmory.md:     {artifact}")
     return 0
 
@@ -457,8 +498,8 @@ def _cmd_audit(args, stdin_text: str | None) -> int:
     text = memory_path.read_text(encoding="utf-8")
 
     if args.offline:
-        client = _offline_client()
-        print("offline: simulated grading (FakeJev) — nothing leaves this machine")
+        client, conn = _open_offline(project)
+        print(_OFFLINE_BANNER)
     else:
         if not optin_path(project).exists():
             return _fail(_ENABLE_GRADING_HINT)
@@ -475,7 +516,7 @@ def _cmd_audit(args, stdin_text: str | None) -> int:
                 "(no key; experimental receipts)"
             )
 
-    conn = _open_store(project)
+        conn = _open_store(project)
     try:
         report = run_audit(
             text,
@@ -487,17 +528,28 @@ def _cmd_audit(args, stdin_text: str | None) -> int:
         )
     except JevError as exc:
         return _fail(f"audit failed: {exc}")
+    if args.offline:
+        report = replace(report, run_id=None, simulated=True)
 
+    for verdict in report.lines:
+        if not verdict.anchored and len(verdict.line.text) > AUDIT_LINE_MAX_CHARS:
+            print(
+                f"note: line {verdict.line.number} is longer than "
+                f"{AUDIT_LINE_MAX_CHARS} characters; only its beginning was "
+                "judged",
+                file=sys.stderr,
+            )
     if args.json:
         print(render_json(report))
     elif args.md:
         print(render_md(report))
     else:
         print(render_terminal(report))
-        print(
-            "receipts: every number above is reproducible from the judgments "
-            "table (--json for the full trail)"
-        )
+        if not args.offline:
+            print(
+                "receipts: every number above is reproducible from the "
+                "judgments table (--json for the full trail)"
+            )
     return 0
 
 
@@ -540,7 +592,7 @@ def _cmd_status(args, stdin_text: str | None) -> int:
         print("first step:   jevmory ingest --scan")
         if not marker.exists():
             print("grading:      " + _ENABLE_GRADING_HINT.splitlines()[0])
-            print("              jevmory init --enable-grading   jevmory distill --offline")
+            print("              jevmory init --enable-grading")
         return 0
 
     conn = _open_store(project)
@@ -554,6 +606,17 @@ def _cmd_status(args, stdin_text: str | None) -> int:
         (slug,),
     ):
         print(f"facts:        {count:3} {status}")
+
+    withdrawn = withdrawn_count(conn, slug)
+    if withdrawn:
+        print(
+            f"simulated:    {withdrawn} facts graded by `distill --offline` "
+            "before 0.4.1 were\n"
+            "              made up: retired, and their statements queued for "
+            "real grading.\n"
+            "              A jevmory.md written then lists them until the next "
+            "distill"
+        )
 
     undated = backfill_said_at(conn, project=slug, dry_run=True)
     if undated:
@@ -590,7 +653,7 @@ def _cmd_status(args, stdin_text: str | None) -> int:
         print("grading:      enabled (opt-in marker present)")
     else:
         print("grading:      off — events queue locally forever, by design")
-        print("              jevmory init --enable-grading   jevmory distill --offline")
+        print("              jevmory init --enable-grading")
 
     if artifact.exists():
         healthy = SENTINEL_CORE in artifact.read_text(encoding="utf-8")
@@ -600,8 +663,9 @@ def _cmd_status(args, stdin_text: str | None) -> int:
     _hook_status(project)
     print(
         "privacy:      ingest/scan/status/hooks are always local. Grading sends\n"
-        "              redacted candidate text + ≤800-char context to the TypeSafe\n"
-        "              Jev API, only when the marker exists and a key is set."
+        "              redacted quotes from sessions, facts and the audited file to\n"
+        "              the TypeSafe Jev API, only when the marker exists and a key\n"
+        "              is set."
     )
     return 0
 
@@ -690,29 +754,40 @@ def _claude_settings_path() -> Path:
     return Path.home() / ".claude" / "settings.json"
 
 
-def _codex_config_path() -> Path:
-    return Path.home() / ".codex" / "config.toml"
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
-def _claude_hook_json() -> dict[str, Any]:
+def _hook_command() -> str:
+    """Run the hook with this interpreter and this copy of jevmory.
+
+    The ``python3`` an agent finds on PATH cannot import a jevmory that
+    lives in a virtual environment (pipx, uv) or in a source checkout.
+    """
+    package_root = Path(__file__).resolve().parent.parent
+    return (
+        f"PYTHONPATH={shlex.quote(str(package_root))} "
+        f"{shlex.quote(sys.executable)} -m jevmory.hook"
+    )
+
+
+def _hook_json(event: str) -> dict[str, Any]:
+    """Claude Code and Codex share this shape."""
     return {
         "hooks": {
-            "SessionEnd": [
+            event: [
                 {
                     "hooks": [
                         {
                             "type": "command",
-                            "command": "python3 -m jevmory.hook",
+                            "command": _hook_command(),
+                            "timeout": 60,
                         }
                     ]
                 }
             ]
         }
     }
-
-
-def _codex_notify_line() -> str:
-    return 'notify = ["python3", "-m", "jevmory.hook", "turn-ended"]'
 
 
 def _cmd_install(args, stdin_text: str | None) -> int:
@@ -726,7 +801,7 @@ def _cmd_install(args, stdin_text: str | None) -> int:
 
 
 def _install_claude(args) -> int:
-    snippet = json.dumps(_claude_hook_json(), indent=2) + "\n"
+    snippet = json.dumps(_hook_json("SessionEnd"), indent=2) + "\n"
     target = _claude_settings_path()
     print(f"\nadd to {target} (\"hooks\" merges with any you already have):")
     print(snippet, end="")
@@ -742,33 +817,39 @@ def _install_claude(args) -> int:
 
 
 def _patch_claude_settings() -> int:
-    target = _claude_settings_path()
+    return _add_hook(_claude_settings_path(), "SessionEnd")
+
+
+def _add_hook(target: Path, event: str) -> int:
+    """Append jevmory's hook to a JSON hooks file, keeping what is there.
+
+    A file jevmory does not understand is refused as it is; any other is
+    backed up beside itself before the write.
+    """
     try:
-        if target.exists():
-            data = json.loads(target.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return _fail(f"{target} is not a JSON object; merge by hand")
-        else:
-            data = {}
-        hooks = data.get("hooks")
-        if hooks is None:
-            hooks = {}
+        existing = target.exists()
+        data = json.loads(target.read_text(encoding="utf-8")) if existing else {}
+        if not isinstance(data, dict):
+            return _fail(f"{target} is not a JSON object; merge by hand")
+        hooks = data.setdefault("hooks", {})
         if not isinstance(hooks, dict):
             return _fail(f"{target}: \"hooks\" is not an object; merge by hand")
-        session_end = hooks.get("SessionEnd")
-        if session_end is None:
-            session_end = []
-        if not isinstance(session_end, list):
-            return _fail(f"{target}: hooks.SessionEnd is not a list; merge by hand")
-        if any(
-            "jevmory.hook" in json.dumps(entry) for entry in session_end
-        ):
-            print(f"already installed: {target}")
+        entries = hooks.setdefault(event, [])
+        if not isinstance(entries, list):
+            return _fail(f"{target}: hooks.{event} is not a list; merge by hand")
+        if any("jevmory.hook" in json.dumps(entry) for entry in entries):
+            print(
+                f"already installed: {target} (after moving or reinstalling "
+                "jevmory, delete its entry and run this again)"
+            )
             return 0
-        session_end.extend(_claude_hook_json()["hooks"]["SessionEnd"])
-        hooks["SessionEnd"] = session_end
-        data["hooks"] = hooks
+        entries.extend(_hook_json(event)["hooks"][event])
         target.parent.mkdir(parents=True, exist_ok=True)
+        if existing:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            backup = target.with_name(f"{target.name}.{stamp}.bak")
+            shutil.copy2(target, backup)
+            print(f"backup:  {backup}")
         target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     except (OSError, ValueError) as exc:
         return _fail(f"cannot patch {target}: {exc}; merge by hand")
@@ -777,99 +858,41 @@ def _patch_claude_settings() -> int:
 
 
 def _install_codex(args) -> int:
-    target = _codex_config_path()
-    print(f"\nadd to {target}:")
-    print("[features]")
-    print("hooks = true")
-    print()
-    print(_codex_notify_line())
+    """Codex capture runs on its ``Stop`` hook, whose documented input names
+    the transcript (https://learn.chatgpt.com/docs/hooks). ``notify`` sends
+    no transcript, and ``SessionEnd`` is cut off after 3 seconds at most.
+    ``config.toml`` is never touched: the user's settings live there, and
+    the standard library cannot write TOML.
+    """
+    target = _codex_home() / "hooks.json"
+    print(f"\nadd to {target} (\"hooks\" merges with any you already have):")
+    print(json.dumps(_hook_json("Stop"), indent=2))
     print(
-        "what it does: Codex runs the notify command with the turn payload as\n"
-        "argv after each turn; jevmory scans argv (and stdin) for the payload,\n"
-        "ingests the transcript it names into this project's local store, and\n"
-        "always exits 0. If a payload shape ever changes, `jevmory ingest\n"
-        "--scan` is the guaranteed fallback."
+        "what it does: after each turn Codex pipes the session's transcript\n"
+        "path and folder to the hook on stdin; jevmory ingests what is new\n"
+        "into that project's local store and always exits 0.\n"
+        "then, in Codex: run /hooks and trust this hook. Codex skips it until\n"
+        "you do. `jevmory status` shows the last ingest, and `jevmory ingest\n"
+        "--scan` works without any hook."
     )
+    if _has_old_notify():
+        print(
+            "also: remove the old notify line from "
+            f"{_codex_home() / 'config.toml'}; it never captured a session"
+        )
     if not args.yes:
         print("(print-only: jevmory never patches agent config without --yes)")
         return 0
-    return _patch_codex_config()
+    return _add_hook(target, "Stop")
 
 
-def _patch_codex_config() -> int:
-    """Surgical, line-based patch: set/insert notify, ensure hooks=true.
-
-    Refuses nothing a hand edit wouldn't fix; worst case the user
-    merges the printed snippet by hand (the default mode).
-    """
-
-    target = _codex_config_path()
-    notify = _codex_notify_line()
+def _has_old_notify() -> bool:
+    """The line jevmory 0.4.0 and older wrote into Codex's config."""
     try:
-        lines = (
-            target.read_text(encoding="utf-8").splitlines()
-            if target.exists()
-            else []
-        )
-        # notify: TOML top-level keys must precede [sections] — both the
-        # search for an existing assignment AND the insertion point stay
-        # above the first section header. A `notify =` inside a [section]
-        # is somebody else's setting: never rewritten, never hijacked
-        # (T5); instead a fresh top-level notify is inserted.
-        first_section = next(
-            (i for i, l in enumerate(lines) if re.match(r"\s*\[", l)), None
-        )
-        top_level = first_section if first_section is not None else len(lines)
-        notify_at = next(
-            (
-                i
-                for i in range(top_level)
-                if re.match(r"\s*notify\s*=", lines[i])
-            ),
-            None,
-        )
-        if notify_at is not None:
-            lines[notify_at] = notify
-        else:
-            lines[top_level:top_level] = [notify, ""]
-
-        # [features] hooks = true
-        features_at = next(
-            (i for i, l in enumerate(lines) if re.match(r"\[features\]\s*$", l)),
-            None,
-        )
-        if features_at is None:
-            if lines and lines[-1].strip():
-                lines.append("")
-            lines.extend(["[features]", "hooks = true"])
-        else:
-            end = next(
-                (
-                    i
-                    for i in range(features_at + 1, len(lines))
-                    if re.match(r"\s*\[", lines[i])
-                ),
-                len(lines),
-            )
-            hooks_at = next(
-                (
-                    i
-                    for i in range(features_at + 1, end)
-                    if re.match(r"\s*hooks\s*=", lines[i])
-                ),
-                None,
-            )
-            if hooks_at is not None:
-                lines[hooks_at] = "hooks = true"
-            else:
-                lines[features_at + 1 : features_at + 1] = ["hooks = true"]
-
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    except OSError as exc:
-        return _fail(f"cannot patch {target}: {exc}; merge by hand")
-    print(f"patched: {target}")
-    return 0
+        text = (_codex_home() / "config.toml").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return False
+    return '"jevmory.hook", "turn-ended"' in text
 
 
 # --- hook passthrough ----------------------------------------------------------
@@ -947,7 +970,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--scan",
         action="store_true",
-        help="discover this project's transcripts under the agent roots",
+        help="ingest sessions that started in this project's folder, or "
+        "below it in the same git repository",
     )
     p.add_argument(
         "--test",
@@ -963,7 +987,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--offline",
         action="store_true",
-        help="simulated grading (FakeJev): no API, no marker needed",
+        help="preview with made-up grades (FakeJev): no API, no marker, "
+        "nothing saved",
     )
     p.add_argument(
         "--backend",
@@ -985,7 +1010,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--offline",
         action="store_true",
-        help="simulated grading (FakeJev): no API, no marker needed",
+        help="preview with made-up grades (FakeJev): no API, no marker, "
+        "nothing saved",
     )
     p.add_argument(
         "--backend",

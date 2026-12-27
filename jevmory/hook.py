@@ -1,18 +1,19 @@
 """Agent hook entry point: ingest a just-finished session without dying.
 
 Never exit nonzero (lead): a broken hook must never break the agent run.
-`python3 -m jevmory.hook` reads one JSON payload from stdin (Claude
-SessionEnd) or argv (Codex notify), extracts the project working
+`python3 -m jevmory.hook` reads one JSON payload from stdin (Claude Code
+SessionEnd, Codex Stop) or argv, extracts the project working
 directory plus transcript path, ingests the transcript locally, and
 always exits 0. Errors are written to a per-project hook log under
 ~/.jevmory/hooks/ so they are visible via `jevmory status` without
-ever surfacing to the agent.
+ever surfacing to the agent. Nothing is ever printed: Codex reads the
+output of a Stop hook as instructions.
 
 Payload keys are matched tolerantly: agents spell fields differently
 across versions (cwd/project_dir/workspace, transcript_path/path/...),
 so the first recognized spelling wins. A payload without a transcript
-path is a no-op logged as "skipped" (many notify invocations carry no
-transcript). A payload with neither cwd nor a parseable transcript
+path is a no-op logged as "skipped" (Codex sends null when a session has
+no transcript file, and its older `notify` never names one). A payload with neither cwd nor a parseable transcript
 cannot be attributed and is logged globally.
 
 Offline-first (PLAN #4): the hook only appends to the local SQLite

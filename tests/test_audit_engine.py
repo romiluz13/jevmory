@@ -78,6 +78,43 @@ class AuditEngineTest(unittest.TestCase):
             "FROM judgments ORDER BY id"
         ).fetchall()
 
+    # --- size: one oversized text must not stop an audit ------------------
+
+    def add_event_text(self, text, n=0):
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO events (id, project, source, session_id, ts, "
+                "role, text, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                (f"big{n}", "p", "test", "sess", "2026-09-01T00:00:00Z",
+                 "assistant", text, "2026-09-19T00:00:00Z"),
+            )
+
+    def test_huge_statement(self):
+        self.add_event_text("word " * 40_000)
+        client = FakeJev()
+        report = self.run_engine(client)
+        self.assertEqual(len(report.lines), 3)
+        self.assertEqual(report.evidence_statements, 1)
+
+    def test_huge_memory_line_and_heading(self):
+        report = self.run_engine(
+            FakeJev(), text="# " + "h" * 200_000 + "\n- " + "word " * 40_000,
+        )
+        self.assertEqual(len(report.lines), 1)
+
+    def test_evidence_that_serializes_large_is_trimmed_oldest_first(self):
+        # An emoji is 12 characters on the wire, so 40 short quotes alone
+        # outgrow a request.
+        for n in range(AUDIT_EVIDENCE_STATEMENTS):
+            self.add_event_text(f"{n} " + "\U0001f600" * 590, n)
+        client = FakeJev()
+        report = self.run_engine(client, text="- " + "\U0001f600" * 5_000)
+        self.assertEqual(len(report.lines), 1)
+        sent = client.requests[0][0]["evidence"]["statements"]
+        self.assertEqual(report.evidence_statements, len(sent))
+        self.assertGreater(len(sent), 5)
+        self.assertEqual(sent[-1]["id"], f"big{AUDIT_EVIDENCE_STATEMENTS - 1}")
+
     # --- happy path ------------------------------------------------------
 
     def test_normal_mode_all_keep(self):
@@ -349,12 +386,12 @@ class AuditEngineTest(unittest.TestCase):
     # --- multi-batch mapping ----------------------------------------------
 
     def test_positions_reset_per_batch_across_batches(self):
-        # long claims force ~2 lines per batch at the default budget
+        # enough full-length lines to need several requests
         text = "# jevmory.md\n" + "\n".join(
-            "- " + "y" * 44000 for _ in range(10)
+            "- " + "y" * 2000 for _ in range(100)
         )
         scripted = {}
-        for i in range(10):
+        for i in range(100):
             target = "stale" if i == 0 else "keep"
             scripted[f"l{i}_supported"] = {"type": "noul", "noul": 0.9}
             scripted[f"l{i}_contradicted"] = {"type": "noul", "noul": 0.1}
@@ -372,16 +409,16 @@ class AuditEngineTest(unittest.TestCase):
         self.assertGreater(client.call_count, 1)  # really multi-batch
         self.assertEqual(report.api_calls, client.call_count)
         self.assertEqual([v.line.number for v in report.lines],
-                         list(range(2, 12)))  # file order preserved
+                         list(range(2, 102)))  # file order preserved
         # position 0 of EVERY batch was scripted stale: one stale line
         # per request, everything else keep — ids reset per batch
         self.assertEqual(report.counts["STALE"], client.call_count)
-        self.assertEqual(report.counts["KEEP"], 10 - client.call_count)
+        self.assertEqual(report.counts["KEEP"], 100 - client.call_count)
         for verdict in report.lines:
             self.assertIn(verdict.disposition, ("stale", "keep"))
         stats = json.loads(self.run_row()[3])
-        self.assertEqual(stats["lines_audited"], 10)
-        self.assertEqual(len(self.judgments()), 30)
+        self.assertEqual(stats["lines_audited"], 100)
+        self.assertEqual(len(self.judgments()), 300)
 
     # --- error path --------------------------------------------------------
 

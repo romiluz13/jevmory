@@ -30,6 +30,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
+from jevmory.ingestion.redact import redact
 from jevmory.judgment.answers import parse_answer
 from jevmory.judgment.errors import (
     JevAuthError,
@@ -106,6 +107,24 @@ def _http_detail(error: urllib.error.HTTPError) -> str:
     return detail or str(error.reason)
 
 
+def _redacted(value: Any) -> Any:
+    """The request state with every text redacted, keys included.
+
+    ``id`` values are jevmory's own (hashes, row and line numbers); a hash
+    would read as a token.
+    """
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, Mapping):
+        return {
+            redact(str(key)): item if key == "id" else _redacted(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redacted(item) for item in value]
+    return value
+
+
 class JevClient:
     """Thin, fully-injectable Jev API client."""
 
@@ -133,11 +152,15 @@ class JevClient:
     def ask(
         self, state: Any, questions: Mapping[str, Question]
     ) -> JevResponse:
-        """Ask every question against one shared state; one response."""
+        """Ask every question against one shared state; one response.
+
+        The last gate before the network: whatever the caller did, the
+        state is redacted here.
+        """
         if not questions:
             raise ValueError("at least one question is required")
         body = {
-            "state": state,
+            "state": _redacted(state),
             "model": self._model,
             "questions": questions_wire(questions),
         }

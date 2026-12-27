@@ -20,7 +20,7 @@ Everything below is one context; sub-domains are modules, not separate contexts.
 | **Verdict** | The decision for a Fact: `keep`, `supersede`, `retire`, `ask` (low confidence → surface to human). |
 | **Audit** | Grading an *external* memory file (e.g. Claude Code's `MEMORY.md`) line by line: still true / stale / wrong / unsupported, with receipts. |
 | **jevmory.md** | The published memory file at project root — the only artifact agents read. Facts grouped by category, sorted by significance × confidence, each with a receipt line. |
-| **Hook** | The integration that triggers ingest when an agent session ends (Claude Code `SessionEnd`, Codex `notify`) — and recall when a session starts (Claude Code `SessionStart`): the project's top active Facts printed as context, verbatim, confidence-ordered. |
+| **Hook** | The integration that triggers ingest when an agent session ends (Claude Code `SessionEnd`) or a turn ends (Codex `Stop`) — and recall when a session starts (Claude Code `SessionStart`): the project's top active Facts printed as context, verbatim, confidence-ordered. |
 | **Recall** | Read-only retrieval of what the store remembers: the SessionStart context injection, the `jevmory recall` rendering, and the MCP `recall` tool. Recall never grades, never writes, never leaves the machine. |
 | **MCP server** | The agent-agnostic surface (`jevmory mcp`, stdio JSON-RPC): three read-only tools — `status`, `recall`, `fact` — so any MCP client (Claude Code, Codex CLI, Cursor) can query the store without agent-specific wiring. |
 
@@ -45,7 +45,13 @@ marks. SQLite can still manage WAL sidecars for concurrent readers.
    synchronous, local-only, wrapped so it always exits 0; failures log where
    `status` shows them. Grading is never in the hook path.
 5. **Per-project isolation.** Each project directory gets its own SQLite store;
-   Facts never cross projects.
+   Facts never cross projects. Hooks store a session under the exact folder
+   it ran in. `ingest --scan` takes the sessions that STARTED in the project
+   folder, or below it in the same git repository: not in a nested repository
+   or worktree, and not below a folder that is no repository. Symlinks are
+   resolved, and upper and lower case differ only if they do on the disk. What
+   a session says never counts. `ingest --transcript PATH --project DIR` is
+   the explicit way to file one elsewhere.
 6. **Redaction at rest.** Secrets are scrubbed deterministically at ingest, before
    storage — the local store never holds raw secrets, and nothing unredacted can
    ever leave the machine.
@@ -62,4 +68,4 @@ marks. SQLite can still manage WAL sidecars for concurrent readers.
 - **judgment** — the Jev client: fan-out batching, budget math, retry/backoff, typed answers, fake client for tests.
 - **memory** — the store: SQLite schema, FTS5 lookup, Fact lifecycle, dedupe/conflict bookkeeping.
 - **distill** — the consolidation engine: the pipeline that composes judgments into verdicts and rewrites jevmory.md.
-- **integration** — CLI + hooks (Claude Code `SessionEnd` ingest, `SessionStart` recall; Codex `notify`) + `install` command + the MCP server + the Claude Code plugin packaging (the repo is both marketplace and plugin; the vendored package runs off `${CLAUDE_PLUGIN_ROOT}`, no pip install).
+- **integration** — CLI + hooks (Claude Code `SessionEnd` ingest, `SessionStart` recall; Codex `Stop` ingest) + `install` command + the MCP server + the Claude Code plugin packaging (the repo is both marketplace and plugin; the vendored package runs off `${CLAUDE_PLUGIN_ROOT}`, no pip install).

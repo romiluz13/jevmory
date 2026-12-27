@@ -29,12 +29,27 @@ class TestPackaging(unittest.TestCase):
         )
         project = data["project"]
         self.assertEqual(project["name"], "jevmory")
-        self.assertEqual(project["version"], "0.4.0")
+        self.assertEqual(project["version"], "0.4.1")
         self.assertEqual(
             project["scripts"]["jevmory"], "jevmory.cli:main"
         )
         # Zero runtime dependencies is a mission invariant.
         self.assertEqual(project.get("dependencies", []), [])
+
+    def test_readme_installs_the_command_before_using_it(self):
+        """Issue #3: cloning alone gives "jevmory: command not found"."""
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        quickstart = readme.split("## Quickstart", 1)[1]
+        installed = False
+        for block in quickstart.split("```sh\n")[1:]:
+            for line in block.split("```", 1)[0].splitlines():
+                if "tool install" in line or "pipx install" in line:
+                    installed = True
+                    # not on PyPI: a bare name would fail, or be someone else's
+                    self.assertRegex(line, r"install (git\+https://|\.( |$))")
+                if line.startswith("jevmory "):
+                    self.assertTrue(installed, f"not installed yet: {line}")
+        self.assertTrue(installed)
 
     def test_stdlib_only(self):
         """Every import under jevmory/ must be stdlib or the package itself."""

@@ -27,6 +27,27 @@ run_demo = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(run_demo)
 
 
+class ReadmeSampleTest(unittest.TestCase):
+    """The README's sample report has to say where its numbers come from."""
+
+    def setUp(self):
+        self.readme = (ROOT / "README.md").read_text(encoding="utf-8")
+
+    def test_sample_is_the_scripted_demo_and_says_so(self):
+        # the first line names the file; the README starts below it
+        report = run_demo.build_demo_report().split("\n", 1)[1]
+        before, found, after = self.readme.partition(report)
+        self.assertTrue(found, "the README sample is not what the demo prints")
+        command = before.rstrip("`\n").splitlines()[-1]
+        self.assertEqual(command, "python3 demo/run_demo.py")
+        self.assertIn("scripted", after[:300])
+
+    def test_no_live_result_is_claimed(self):
+        # docs/benchmarks/fidelity.md still says "Pending" for a live model
+        self.assertNotIn("with real Jev judgments behind", self.readme)
+        self.assertNotIn("live-verified", self.readme)
+
+
 class DemoReportTest(unittest.TestCase):
     """The rendered report: planted errors present, receipts honest."""
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from jevmory.ingestion.claude import parse_claude_transcript
@@ -286,8 +287,9 @@ class NoDedupeTest(unittest.TestCase):
 class StatementsVariantTest(unittest.TestCase):
     def test_candidates_from_statements_matches_extract(self):
         parsed = parse_claude_transcript(FIXTURES / "claude_session.jsonl")
+        stored = [replace(s, text=redact(s.text)) for s in parsed.statements]
         self.assertEqual(
-            candidates_from_statements(parsed.statements),
+            candidates_from_statements(stored),
             extract_candidates(parsed),
         )
 

@@ -17,6 +17,8 @@ import contextlib
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,11 +26,12 @@ from unittest import mock
 
 from jevmory.cli import (
     _patch_claude_settings,
-    _patch_codex_config,
     main,
 )
 from jevmory.distill.writer import SENTINEL_CORE
 from jevmory.ingestion.eventlog import project_slug, store_path
+from jevmory.judgment.client import Usage
+from jevmory.judgment.fake import FakeJev
 from jevmory.memory.facts import add_fact, add_link, mark_ask
 from jevmory.memory.schema import connect, migrate
 
@@ -256,6 +259,77 @@ class CliTest(unittest.TestCase):
         self.assertIn("inserted: 1", out)
         self.assertEqual(self.events_count(), 1)
 
+    def _scan_after_session_in(self, cwd, *, project=None, name="other"):
+        write_claude_transcript(
+            self.home / ".claude" / "projects" / "p" / f"{name}.jsonl",
+            str(cwd),
+        )
+        rc, out, err = self.run_cli(
+            ["ingest", "--scan", "--project", str(project or self.project)]
+        )
+        self.assertEqual(rc, 0)
+        return out
+
+    def test_ingest_scan_leaves_a_folder_with_a_longer_name_alone(self):
+        other = self.home / "proj-secret-client"
+        other.mkdir()
+        self._scan_after_session_in(other.resolve())
+        self.assertEqual(self.events_count(), 0)
+
+    def test_ingest_scan_leaves_a_session_that_mentions_the_project(self):
+        path = write_claude_transcript(
+            self.home / ".claude" / "projects" / "p" / "mention.jsonl",
+            str(self.home / "elsewhere"),
+        )
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "type": "assistant", "sessionId": CLAUDE_SID,
+                "cwd": str(self.project.resolve()),
+                "message": {"role": "assistant", "content": [
+                    {"type": "text", "text": "Now looking at the project."}]},
+            }) + "\n")
+        rc, out, err = self.run_cli(
+            ["ingest", "--scan", "--project", str(self.project)]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.events_count(), 0)
+        self.assertIn("skip", out)
+
+    def test_ingest_scan_includes_subfolders_of_the_same_repository(self):
+        (self.project / ".git").mkdir()
+        inner = self.project / "packages" / "api"
+        inner.mkdir(parents=True)
+        self._scan_after_session_in(inner.resolve())
+        self.assertEqual(self.events_count(), 1)
+
+    def test_ingest_scan_skips_another_repository_inside_the_folder(self):
+        # ~/dev is itself a repository here, and holds a client's.
+        (self.project / ".git").mkdir()
+        client = self.project / "client"
+        (client / ".git").mkdir(parents=True)
+        self._scan_after_session_in((client).resolve())
+        self.assertEqual(self.events_count(), 0)
+
+    def test_ingest_scan_of_a_plain_folder_takes_only_that_folder(self):
+        # No repository says that ~/dev/client belongs to ~/dev.
+        client = self.project / "client"
+        client.mkdir()
+        out = self._scan_after_session_in(client.resolve())
+        self.assertEqual(self.events_count(), 0)
+        self.assertIn(str(client.resolve()), out)  # skipped, and said so
+
+    def test_ingest_scan_follows_symlinks(self):
+        link = self.home / "link"
+        link.symlink_to(self.project, target_is_directory=True)
+        self._scan_after_session_in(link)
+        self.assertEqual(self.events_count(), 1)
+
+    def test_ingest_scan_treats_case_as_the_disk_does(self):
+        other_case = self.home / "PROJ"
+        same_folder = other_case.exists()  # true on a default Mac disk
+        self._scan_after_session_in(self.home.resolve() / "PROJ")
+        self.assertEqual(self.events_count(), 1 if same_folder else 0)
+
     def test_ingest_droid_transcript_with_agent_flag(self):
         # --agent droid skips source detection; the sniff (session_start
         # first line) would also find it, but the flag is the guarantee.
@@ -349,6 +423,14 @@ class CliTest(unittest.TestCase):
              "--project", str(self.project)]
         )
 
+    def grade(self, *flags):
+        """`jevmory distill` with a stand-in for the live client. Its bill
+        differs from FakeJev's own, which marks a simulated run."""
+        client = FakeJev(usage=Usage(input_tokens=701, output_tokens=53))
+        self.run_cli(["init", "--enable-grading", "--project", str(self.project)])
+        with mock.patch("jevmory.cli._live_client", return_value=(client, "")):
+            return self.run_cli(["distill", *flags, "--project", str(self.project)])
+
     def test_distill_missing_project_fails_before_opening_store(self):
         missing = self.home / "missing"
         for flags in (["--offline"], []):
@@ -361,13 +443,10 @@ class CliTest(unittest.TestCase):
                 self.assertFalse(missing.exists())
                 self.assertFalse(store_path(missing).exists())
 
-    def test_distill_offline_runs_the_whole_pipeline(self):
+    def test_distill_runs_the_whole_pipeline(self):
         self._ingested()
-        rc, out, err = self.run_cli(
-            ["distill", "--offline", "--project", str(self.project)]
-        )
+        rc, out, err = self.grade()
         self.assertEqual(rc, 0)
-        self.assertIn("offline: simulated grading", out)
         self.assertIn("events:       1 graded", out)
         self.assertIn("candidates:   1 groups", out)
         self.assertIn("facts:        1 added", out)
@@ -376,12 +455,10 @@ class CliTest(unittest.TestCase):
         self.assertTrue(artifact.exists())
         self.assertIn(SENTINEL_CORE, artifact.read_text(encoding="utf-8"))
 
-    def test_distill_offline_is_idempotent_and_reports_empty_queue(self):
+    def test_distill_is_idempotent_and_reports_empty_queue(self):
         self._ingested()
-        self.run_cli(["distill", "--offline", "--project", str(self.project)])
-        rc, out, err = self.run_cli(
-            ["distill", "--offline", "--project", str(self.project)]
-        )
+        self.grade()
+        rc, out, err = self.grade()
         self.assertEqual(rc, 0)
         self.assertIn("nothing to grade", out)
         self.assertEqual(self.facts_with_status("active"), [1])  # no duplicates
@@ -409,17 +486,13 @@ class CliTest(unittest.TestCase):
         self._ingested()
         artifact = self.project / "jevmory.md"
         artifact.write_text("# my personal notes, not jevmory's\n", encoding="utf-8")
-        rc, out, err = self.run_cli(
-            ["distill", "--offline", "--project", str(self.project)]
-        )
+        rc, out, err = self.grade()
         self.assertEqual(rc, 1)
         self.assertIn("sentinel", err)
         self.assertIn("pass --force", err)
         self.assertIn("# my personal notes", artifact.read_text(encoding="utf-8"))
         # --force is the explicit overwrite
-        rc, out, err = self.run_cli(
-            ["distill", "--offline", "--force", "--project", str(self.project)]
-        )
+        rc, out, err = self.grade("--force")
         self.assertEqual(rc, 0)
         self.assertIn(SENTINEL_CORE, artifact.read_text(encoding="utf-8"))
 
@@ -496,7 +569,7 @@ class CliTest(unittest.TestCase):
 
     def test_status_reports_store_runs_and_asks(self):
         self._ingested()
-        self.run_cli(["distill", "--offline", "--project", str(self.project)])
+        self.grade()
         ask_id = self._make_ask()
         rc, out, err = self.run_cli(["status", "--project", str(self.project)])
         self.assertEqual(rc, 0)
@@ -505,7 +578,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("last run:     distill", out)
         self.assertIn(f"open ask:     #{ask_id}", out)
         self.assertIn("jevmory.md:     ", out)
-        self.assertIn("grading:      off", out)
+        self.assertIn("grading:      enabled", out)
         self.assertIn("privacy:", out)
 
     def test_status_surfaces_hook_ingest_and_errors(self):
@@ -562,7 +635,7 @@ class CliTest(unittest.TestCase):
 
     def test_audit_offline_prints_the_terminal_report(self):
         self._ingested()
-        self.run_cli(["distill", "--offline", "--project", str(self.project)])
+        self.grade()
         memory = self._memory_file()
         rc, out, err = self.run_cli(
             ["audit", str(memory), "--offline", "--project", str(self.project)]
@@ -573,7 +646,7 @@ class CliTest(unittest.TestCase):
 
     def test_audit_offline_json_is_machine_readable(self):
         self._ingested()
-        self.run_cli(["distill", "--offline", "--project", str(self.project)])
+        self.grade()
         memory = self._memory_file()
         rc, out, err = self.run_cli(
             ["audit", str(memory), "--offline", "--json",
@@ -589,7 +662,7 @@ class CliTest(unittest.TestCase):
 
     def test_audit_offline_md_renders_a_table(self):
         self._ingested()
-        self.run_cli(["distill", "--offline", "--project", str(self.project)])
+        self.grade()
         memory = self._memory_file()
         rc, out, err = self.run_cli(
             ["audit", str(memory), "--offline", "--md",
@@ -598,6 +671,16 @@ class CliTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("# jevmory audit —", out)
         self.assertIn("| line |", out)
+
+    def test_audit_says_when_only_part_of_a_line_was_judged(self):
+        memory = self.project / "MEMORY.md"
+        memory.write_text("- short\n- " + "word " * 1_000, encoding="utf-8")
+        rc, out, err = self.run_cli(
+            ["audit", str(memory), "--offline", "--project", str(self.project)]
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("note: line 2 is longer than 2000 characters", err)
+        self.assertNotIn("line 1 ", err)
 
     def test_audit_missing_memory_file_fails_cleanly(self):
         rc, out, err = self.run_cli(
@@ -687,8 +770,7 @@ class CliTest(unittest.TestCase):
             ["install", "--agent", "codex", "--project", str(self.project)]
         )
         self.assertEqual(rc, 0)
-        self.assertIn("notify = ", out)
-        self.assertIn("hooks = true", out)
+        self.assertNotIn("notify", out)
         self.assertIn("(print-only", out)
 
 
@@ -714,7 +796,14 @@ class InstallPatchTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         data = json.loads(target.read_text(encoding="utf-8"))
         command = data["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
-        self.assertEqual(command, "python3 -m jevmory.hook")
+        # the interpreter jevmory runs on: in a pipx or uv install, the
+        # python3 on PATH cannot import it
+        self.assertIn(sys.executable, command)
+        done = subprocess.run(
+            command, shell=True, cwd="/", input="{}", capture_output=True,
+            text=True, env={"HOME": str(self.base), "PATH": "/usr/bin:/bin"},
+        )
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     def test_patch_claude_settings_merges_with_existing_hooks(self):
         target = self.base / "settings.json"
@@ -726,6 +815,7 @@ class InstallPatchTest(unittest.TestCase):
             rc = _patch_claude_settings()
         self.assertEqual(rc, 0)
         data = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(len(list(self.base.glob("settings.json.*.bak"))), 1)
         self.assertIn("PreToolUse", data["hooks"])  # untouched
         self.assertIn("SessionEnd", data["hooks"])  # added
         self.assertEqual(data["model"], "x")
@@ -754,73 +844,142 @@ class InstallPatchTest(unittest.TestCase):
             rc = _patch_claude_settings()
         self.assertEqual(rc, 1)
 
-    # --- codex ----------------------------------------------------------------
 
-    def test_patch_codex_config_from_scratch(self):
-        target = self.base / "config.toml"
-        with self.patched("_codex_config_path", target):
-            rc = _patch_codex_config()
+class InstallCodexTest(unittest.TestCase):
+    """`install --agent codex`, in a temporary home folder."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = Path(self._tmp.name).resolve()
+        self.codex = self.home / ".codex"
+        self.codex.mkdir()
+        self.config = self.codex / "config.toml"
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CODEX_HOME", None)
+
+    def install(self, *flags):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = main(["install", "--agent", "codex", *flags])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_config_toml_is_never_changed(self):
+        for text in (
+            'notify = ["my-notifier", "--loud"]\n\n[features]\nx = true\n',
+            'notify = [\n  "my-notifier",\n  "--loud",\n]\n',
+            'model = "m"\n\n[tui]\nnotify = ["slack"]\n',
+            "this is not TOML [\n",
+        ):
+            with self.subTest(text):
+                self.config.write_text(text, encoding="utf-8")
+                self.install("--yes")
+                self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+
+    def test_no_config_toml_is_created(self):
+        self.install("--yes")
+        self.assertFalse(self.config.exists())
+
+    # --- hooks.json ---
+
+    def hooks_file(self):
+        return self.codex / "hooks.json"
+
+    def stop_commands(self):
+        data = json.loads(self.hooks_file().read_text(encoding="utf-8"))
+        return [
+            hook["command"]
+            for group in data["hooks"]["Stop"] for hook in group["hooks"]
+        ]
+
+    def test_print_only_by_default(self):
+        rc, out, err = self.install()
         self.assertEqual(rc, 0)
-        text = target.read_text(encoding="utf-8")
-        self.assertIn('notify = ["python3", "-m", "jevmory.hook", "turn-ended"]', text)
-        self.assertIn("[features]", text)
-        self.assertIn("hooks = true", text)
+        self.assertIn('"Stop"', out)
+        self.assertIn("(print-only", out)
+        self.assertEqual(list(self.codex.iterdir()), [])
 
-    def test_patch_codex_config_inserts_notify_before_sections(self):
-        # TOML top-level keys must precede [sections]: notify is inserted
-        # before the first one, existing settings preserved.
-        target = self.base / "config.toml"
-        target.write_text(
-            "model = 'gpt-5'\n\n[features]\nstreaming = true\n",
+    def test_the_installed_hook_stores_a_codex_session(self):
+        # The payload is the documented Stop input; the transcript is the
+        # rollout fixture. Codex runs the command in a shell.
+        self.assertEqual(self.install("--yes")[0], 0)
+        project = self.home / "proj"
+        project.mkdir()
+        rollout = self.codex / "sessions" / "2026" / "rollout-x.jsonl"
+        rollout.parent.mkdir(parents=True)
+        rollout.write_bytes(
+            (Path(__file__).parent / "fixtures" / "codex_session.jsonl")
+            .read_bytes()
+        )
+        payload = {
+            "session_id": CODEX_SID, "transcript_path": str(rollout),
+            "cwd": str(project), "hook_event_name": "Stop", "model": "m",
+            "permission_mode": "default", "turn_id": "t1",
+            "stop_hook_active": False, "last_assistant_message": "Done.",
+        }
+        [command] = self.stop_commands()
+        done = subprocess.run(
+            command, shell=True, cwd=project, input=json.dumps(payload),
+            env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"},
+            capture_output=True, text=True,
+        )
+        # Codex reads the output of a Stop hook: nothing means carry on
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        conn = connect(store_path(project, home=self.home))
+        self.addCleanup(conn.close)
+        sources = conn.execute("SELECT DISTINCT source FROM events").fetchall()
+        self.assertEqual(sources, [("codex",)])
+
+    def test_existing_hooks_are_kept_and_backed_up(self):
+        before = json.dumps({"hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": "mine"}]}],
+            "PreToolUse": [{"matcher": "Bash", "hooks": []}],
+        }})
+        self.hooks_file().write_text(before, encoding="utf-8")
+        self.assertEqual(self.install("--yes")[0], 0)
+        self.assertEqual(self.stop_commands()[0], "mine")
+        self.assertEqual(len(self.stop_commands()), 2)
+        self.assertIn("PreToolUse", self.hooks_file().read_text())
+        [backup] = self.codex.glob("hooks.json.*.bak")
+        self.assertEqual(backup.read_text(encoding="utf-8"), before)
+
+    def test_installing_twice_changes_nothing(self):
+        self.install("--yes")
+        before = self.hooks_file().read_bytes()
+        rc, out, err = self.install("--yes")
+        self.assertEqual(rc, 0)
+        self.assertIn("already installed", out)
+        self.assertEqual(self.hooks_file().read_bytes(), before)
+        self.assertEqual(list(self.codex.glob("*.bak")), [])
+
+    def test_a_file_it_does_not_understand_is_refused_untouched(self):
+        for text in ("{not json", "[]", '{"hooks": []}',
+                     '{"hooks": {"Stop": "x"}}'):
+            with self.subTest(text):
+                self.hooks_file().write_text(text, encoding="utf-8")
+                rc, out, err = self.install("--yes")
+                self.assertEqual(rc, 1)
+                self.assertIn("by hand", err)
+                self.assertEqual(self.hooks_file().read_text(), text)
+        self.assertEqual(list(self.codex.glob("*.bak")), [])
+
+    def test_codex_home_is_where_codex_looks(self):
+        other = self.home / "other"
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(other)}):
+            self.assertEqual(self.install("--yes")[0], 0)
+        self.assertTrue((other / "hooks.json").exists())
+        self.assertFalse(self.hooks_file().exists())
+
+    def test_what_the_user_still_has_to_do_is_said(self):
+        self.config.write_text(
+            'notify = ["python3", "-m", "jevmory.hook", "turn-ended"]\n',
             encoding="utf-8",
         )
-        with self.patched("_codex_config_path", target):
-            rc = _patch_codex_config()
-        self.assertEqual(rc, 0)
-        lines = target.read_text(encoding="utf-8").splitlines()
-        notify_at = next(i for i, l in enumerate(lines) if l.startswith("notify ="))
-        section_at = next(i for i, l in enumerate(lines) if l.startswith("[features]"))
-        self.assertLess(notify_at, section_at)
-        self.assertIn("model = 'gpt-5'", lines)
-        self.assertIn("hooks = true", lines)  # merged into existing [features]
-        self.assertIn("streaming = true", lines)
-
-    def test_patch_codex_config_replaces_an_existing_notify(self):
-        target = self.base / "config.toml"
-        target.write_text(
-            'notify = ["something", "else"]\n\n[features]\n',
-            encoding="utf-8",
-        )
-        with self.patched("_codex_config_path", target):
-            rc = _patch_codex_config()
-        self.assertEqual(rc, 0)
-        text = target.read_text(encoding="utf-8")
-        self.assertIn("jevmory.hook", text)
-        self.assertNotIn("something", text)
-
-    def test_patch_codex_never_rewrites_a_section_scoped_notify(self):
-        # T5: a `notify =` inside a [section] is somebody else's setting —
-        # the patch must not hijack it. A fresh top-level notify is
-        # inserted instead (valid TOML); the section setting is untouched.
-        target = self.base / "config.toml"
-        target.write_text(
-            'model = "gpt-5"\n\n[notifications]\nnotify = ["slack", "hook"]\n',
-            encoding="utf-8",
-        )
-        with self.patched("_codex_config_path", target):
-            rc = _patch_codex_config()
-        self.assertEqual(rc, 0)
-        lines = target.read_text(encoding="utf-8").splitlines()
-        ours = next(
-            i for i, l in enumerate(lines) if l.startswith('notify = ["python3"')
-        )
-        theirs = next(i for i, l in enumerate(lines) if "slack" in l)
-        section = next(
-            i for i, l in enumerate(lines) if l.startswith("[notifications]")
-        )
-        self.assertLess(ours, section)  # ours is top-level: before any section
-        self.assertGreater(theirs, section)  # theirs stays inside its section
-        self.assertIn('notify = ["slack", "hook"]', lines)
+        rc, out, err = self.install("--yes")
+        self.assertIn("/hooks", out)  # Codex runs a hook only once trusted
+        self.assertIn(f"remove the old notify line from {self.config}", out)
 
 
 if __name__ == "__main__":

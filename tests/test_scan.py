@@ -1,11 +1,11 @@
 """Scan tests (M6): transcript discovery, honestly bounded.
 
-`--scan` walks the agent roots and matches transcripts by string
-containment of the project path inside the first 64KB. These tests
-pin the real behaviors, including the DELIBERATE limits: containment
-is a pre-filter (a transcript that merely prints the path matches —
-costs one parse, never a wrong store), and a cwd buried past the head
-is missed (cheapness is the point). Scan is read-only: nothing under
+`--scan` walks the agent roots and matches transcripts by the folders
+they record inside the first 64KB. These tests pin the real behaviors,
+including the DELIBERATE limits: discovery is a pre-filter (a session
+that moved into the project matches; ingest then checks where it
+started, see test_cli), and a cwd buried past the head is missed
+(cheapness is the point). Scan is read-only: nothing under
 the home changes.
 """
 
@@ -166,11 +166,19 @@ class DiscoverTranscriptsTest(unittest.TestCase):
         # A machine with only one agent installed (or none) scans clean.
         self.assertEqual(discover_transcripts(str(self.project), home=self.home), [])
 
-    def test_containment_is_a_prefilter_not_a_proof(self):
-        # S8 stance, pinned: a transcript whose CWD belongs elsewhere but
-        # which merely PRINTS this project's path in its head still
-        # matches. Fine by design — the parser's own session cwd decides
-        # the store at ingest time, so a false positive costs one parse.
+    def test_text_that_mentions_the_project_does_not_match(self):
+        path = write_claude_transcript(
+            self.home / ".claude" / "projects" / "p" / "text.jsonl",
+            str(self.home / "elsewhere"),
+        )
+        quoted = json.dumps({"cwd": self.cwd})
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"message": f"cd {self.cwd} {quoted}"}) + "\n")
+        self.assertEqual(discover_transcripts(str(self.project), home=self.home), [])
+
+    def test_discovery_is_a_prefilter_not_a_proof(self):
+        # A session that started elsewhere and moved into the project
+        # matches; ingest asks belongs_to_project about where it started.
         mention = write_claude_transcript(
             self.home / ".claude" / "projects" / "p" / "mention.jsonl",
             str(self.home / "elsewhere"),

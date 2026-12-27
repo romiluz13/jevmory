@@ -183,10 +183,9 @@ class HookTest(unittest.TestCase):
         self.assertEqual(entry["session_id"], CLAUDE_SID)
         self.assertEqual(entry["transcript"], str(transcript))
 
-    # --- happy path: codex argv -----------------------------------------------
+    # --- happy path: payload as an argument ------------------------------------
 
-    def test_codex_notify_payload_via_argv_ingests(self):
-        # Codex notify passes the payload as an argv JSON string.
+    def test_payload_via_argv_ingests(self):
         transcript = write_codex_transcript(
             self.home / ".codex" / "sessions" / "2026" / "05" / "18" / "roll.jsonl",
             str(self.project),
@@ -289,9 +288,17 @@ class HookTest(unittest.TestCase):
         self.assertEqual(entry["reason"], "no transcript path in payload")
         self.assertEqual(entry["session_id"], CLAUDE_SID)
 
+    def test_codex_session_without_a_transcript_is_a_logged_skip(self):
+        payload = json.dumps({
+            "session_id": CODEX_SID, "transcript_path": None,
+            "cwd": str(self.project), "hook_event_name": "Stop",
+        })
+        self.assertEqual(run_hook([], payload, home=self.home), 0)
+        entry = read_log(log_path(str(self.project), home=self.home))[-1]
+        self.assertEqual(entry["reason"], "no transcript path in payload")
+
     def test_payload_less_invocation_logs_global_skip(self):
-        # Codex notify fires without a payload for many events; nothing
-        # is attributable, so the skip lands in the global log.
+        # Nothing is attributable, so the skip lands in the global log.
         rc = run_hook(["turn-ended"], None, home=self.home)
         self.assertEqual(rc, 0)
         entry = read_log(global_log_path(self.home))[-1]

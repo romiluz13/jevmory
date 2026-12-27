@@ -136,6 +136,10 @@ class EventLog:
         # migrate() stamps schema_version (v1-era stores branch inside).
         self._conn = connect(self.db_path)
         migrate(self._conn)
+        # imported late: memory.facts imports this package for redaction
+        from jevmory.memory.simulated import withdraw_simulated
+
+        withdraw_simulated(self._conn)
 
     @classmethod
     def for_project(

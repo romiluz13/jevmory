@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "jevmory",
   "displayName": "jevmory",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Local, zero-dependency coding-agent memory: Jev-graded verbatim facts from past sessions, injected at session start and searchable as MCP tools. Read-only over stdio, fully local.",
   "author": {
     "name": "romiluz13",
