@@ -91,6 +91,7 @@ from jevmory.memory.schema import (
     migrate,
 )
 from jevmory.recall import render_recall
+from jevmory.thresholds import AUDIT_LINE_MAX_CHARS
 
 # Payload keys the hook recognizes (kept in sync with jevmory.hook).
 HOOK_CWD_KEYS = ("cwd", "project_dir", "working_directory", "workspace", "workspace_root")
@@ -488,6 +489,14 @@ def _cmd_audit(args, stdin_text: str | None) -> int:
     except JevError as exc:
         return _fail(f"audit failed: {exc}")
 
+    for verdict in report.lines:
+        if not verdict.anchored and len(verdict.line.text) > AUDIT_LINE_MAX_CHARS:
+            print(
+                f"note: line {verdict.line.number} is longer than "
+                f"{AUDIT_LINE_MAX_CHARS} characters; only its beginning was "
+                "judged",
+                file=sys.stderr,
+            )
     if args.json:
         print(render_json(report))
     elif args.md:

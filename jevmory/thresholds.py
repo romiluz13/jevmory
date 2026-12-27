@@ -64,6 +64,15 @@ REQUEST_TIMEOUT_SECONDS = 30.0  # per Jev HTTP request
 # facts and the N most recently ingested statements (redacted at rest).
 AUDIT_EVIDENCE_FACTS = 30
 AUDIT_EVIDENCE_STATEMENTS = 40
+# Evidence is quoted at most this long (the candidate cap, same promise).
+AUDIT_EVIDENCE_MAX_CHARS = CHUNK_MAX_CHARS
+# A memory line is the thing being judged, so it gets more room; past this
+# only its beginning is judged, and the CLI says so. Headings are context.
+AUDIT_LINE_MAX_CHARS = 2_000
+AUDIT_SECTION_MAX_CHARS = 200
+# Every request repeats the evidence: over half the budget, the oldest quotes
+# go, which always leaves room for at least one line.
+AUDIT_EVIDENCE_TOKENS = BATCH_TOKEN_BUDGET // 2
 # A disposition (keep|stale|wrong|unsupported) is DECISIVE only when the
 # choice answer's confidence clears this gate; below it the line lands in
 # the review band — surfaced, never silent (same stance as near-misses).

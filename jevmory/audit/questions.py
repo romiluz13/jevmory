@@ -27,7 +27,9 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from jevmory.audit.memfile import MemoryLine
+from jevmory.ingestion.extract import truncate
 from jevmory.judgment.questions import Question
+from jevmory.thresholds import AUDIT_LINE_MAX_CHARS, AUDIT_SECTION_MAX_CHARS
 
 # --- vocabulary (pinned by PLAN; tests assert exactly) ------------------------
 
@@ -40,8 +42,9 @@ def line_entry(line: MemoryLine) -> dict[str, Any]:
     return {
         "id": line.id,
         "number": line.number,
-        "section": line.section,
-        "text": line.text,
+        "section": line.section
+        and truncate(line.section, AUDIT_SECTION_MAX_CHARS),
+        "text": truncate(line.text, AUDIT_LINE_MAX_CHARS),
     }
 
 

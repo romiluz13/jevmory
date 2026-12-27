@@ -153,16 +153,17 @@ def _context_for(preceding: list[Statement]) -> str:
         return ""
     context = "\n\n".join(f"[{turn.role}] {turn.text}" for turn in turns)
     context = redact(context)
-    return _truncate_context(context)
+    return truncate(context, CONTEXT_MAX_CHARS)
 
 
-def _truncate_context(context: str) -> str:
-    if len(context) <= CONTEXT_MAX_CHARS:
-        return context
-    window = context[:CONTEXT_MAX_CHARS]
+def truncate(text: str, max_chars: int) -> str:
+    """The beginning of ``text``, cut at whitespace where there is any."""
+    if len(text) <= max_chars:
+        return text
+    window = text[:max_chars]
     cut = max(window.rfind(" "), window.rfind("\n"))
     if cut <= 0:  # no whitespace at all: hard cut
-        cut = CONTEXT_MAX_CHARS
+        cut = max_chars
     return window[:cut].rstrip()
 
 

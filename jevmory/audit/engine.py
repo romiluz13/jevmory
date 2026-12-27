@@ -47,8 +47,10 @@ from jevmory.audit.rules import (
     count_dispositions,
     line_verdict,
 )
+from jevmory.ingestion.extract import truncate
 from jevmory.judgment.batch import Batch
 from jevmory.judgment.errors import JevError
+from jevmory.judgment.tokens import json_chars
 from jevmory.memory.facts import (
     active_facts,
     finish_run,
@@ -57,7 +59,10 @@ from jevmory.memory.facts import (
 )
 from jevmory.thresholds import (
     AUDIT_EVIDENCE_FACTS,
+    AUDIT_EVIDENCE_MAX_CHARS,
     AUDIT_EVIDENCE_STATEMENTS,
+    AUDIT_EVIDENCE_TOKENS,
+    CHARS_PER_TOKEN,
 )
 
 # Anything shaped like JevClient / FakeJev: an ``ask(state, questions)``.
@@ -156,7 +161,10 @@ def _evidence_pool(
 
     Both redacted at rest already (invariant 6). Most recent = highest
     fact id / highest events rowid (ingest order); presented oldest
-    first so the state reads chronologically.
+    first so the state reads chronologically. Each quote is cut to
+    ``AUDIT_EVIDENCE_MAX_CHARS``, and the oldest go while the pool is over
+    ``AUDIT_EVIDENCE_TOKENS`` (text outside ASCII serializes up to 12 times
+    its length).
     """
     fact_rows = conn.execute(
         "SELECT id, claim FROM facts "
@@ -164,7 +172,10 @@ def _evidence_pool(
         "ORDER BY id DESC LIMIT ?",
         (project, AUDIT_EVIDENCE_FACTS),
     ).fetchall()
-    facts = [{"id": row[0], "text": row[1]} for row in reversed(fact_rows)]
+    facts = [
+        {"id": row[0], "text": truncate(row[1], AUDIT_EVIDENCE_MAX_CHARS)}
+        for row in reversed(fact_rows)
+    ]
 
     statement_rows = conn.execute(
         "SELECT id, role, text, ts FROM events "
@@ -173,9 +184,18 @@ def _evidence_pool(
         (project, AUDIT_EVIDENCE_STATEMENTS),
     ).fetchall()
     statements = [
-        {"id": row[0], "role": row[1], "text": row[2], "ts": row[3]}
+        {
+            "id": row[0],
+            "role": row[1],
+            "text": truncate(row[2], AUDIT_EVIDENCE_MAX_CHARS),
+            "ts": row[3],
+        }
         for row in reversed(statement_rows)
     ]
+    while json_chars([facts, statements]) > (
+        AUDIT_EVIDENCE_TOKENS * CHARS_PER_TOKEN
+    ):
+        (statements if len(statements) >= len(facts) else facts).pop(0)
     return facts, statements
 
 

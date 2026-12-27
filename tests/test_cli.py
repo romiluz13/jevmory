@@ -599,6 +599,16 @@ class CliTest(unittest.TestCase):
         self.assertIn("# jevmory audit —", out)
         self.assertIn("| line |", out)
 
+    def test_audit_says_when_only_part_of_a_line_was_judged(self):
+        memory = self.project / "MEMORY.md"
+        memory.write_text("- short\n- " + "word " * 1_000, encoding="utf-8")
+        rc, out, err = self.run_cli(
+            ["audit", str(memory), "--offline", "--project", str(self.project)]
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("note: line 2 is longer than 2000 characters", err)
+        self.assertNotIn("line 1 ", err)
+
     def test_audit_missing_memory_file_fails_cleanly(self):
         rc, out, err = self.run_cli(
             ["audit", str(self.project / "MEMORY.md"), "--offline",
