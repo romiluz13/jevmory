@@ -169,8 +169,13 @@ def _truncate_context(context: str) -> str:
 def _candidates(
     statements: tuple[Statement, ...] | list[Statement],
     default_session_id: str | None = None,
+    *,
+    stored: bool = False,
 ) -> list[Candidate]:
     """Candidates from an ordered statement list, grouped by session.
+
+    ``stored`` rows keep the id of the text as stored: a newer redaction
+    pattern may change the text, never which event it came from.
 
     Context never crosses a session boundary; within a session it is
     the 1-2 preceding user/assistant turns in list order.
@@ -210,7 +215,9 @@ def _candidates(
                     continue
                 candidates.append(
                     Candidate(
-                        event_id=event_id(safe_text, session_id),
+                        event_id=event_id(
+                            statement.text if stored else safe_text, session_id
+                        ),
                         role=statement.role,
                         text=chunk,
                         context=context,
@@ -239,4 +246,4 @@ def candidates_from_statements(
     Accepts any Statement-shaped sequence; groups by session_id so
     context is built per session even across a multi-session event list.
     """
-    return _candidates(statements)
+    return _candidates(statements, stored=True)

@@ -19,10 +19,17 @@ grading, wherever the model runs.
 
 - Whole transcripts, or transcript metadata (the project context is
   just the project name — no file paths).
-- Secrets, redacted at rest before any storage: `sk-*`, AWS keys,
-  GitHub tokens, JWTs, PEM blocks, `password=`/`token=`/`api_key=`
-  assignments, high-entropy hex/base64, bearer tokens →
-  `[redacted:<kind>]`.
+- Secrets with a recognizable shape, redacted before any storage and
+  replaced by `[redacted:<kind>]`:
+  - private key blocks, JWTs, `Bearer` and `Authorization` headers;
+  - keys with a known prefix: `sk-`, AWS, GitHub, GitLab, Slack, Google,
+    Stripe, npm, Hugging Face;
+  - user name and password inside an address, such as
+    `mongodb+srv://user:password@host`;
+  - values assigned to a credential name, with anything before it:
+    `DB_PASSWORD=`, `OPENAI_API_KEY=`, `client_secret:`, `--password`;
+  - "password is ..." followed by a value with a digit;
+  - long hex and base64-like strings, commit hashes included.
 
 ## Honest caveat
 
