@@ -147,6 +147,11 @@ durability. `jevmory.md` lands at the project root — grouped by category,
 ordered by significance and durability confidence, sentinel-guarded against
 silent overwrites.
 
+`ingest --scan` takes only sessions that started in the project's folder, or
+in a subfolder of the same git repository. A nested repository is another
+project, and so is every folder below one that is not a repository. To file
+a session elsewhere, name it: `jevmory ingest --transcript PATH --project DIR`.
+
 MCP and SessionStart recall open the database read-only and never migrate
 its schema. Upgrade an older store explicitly with `jevmory status --project
 /path/to/project` using a compatible CLI. SQLite may manage WAL sidecars;

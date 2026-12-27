@@ -256,6 +256,77 @@ class CliTest(unittest.TestCase):
         self.assertIn("inserted: 1", out)
         self.assertEqual(self.events_count(), 1)
 
+    def _scan_after_session_in(self, cwd, *, project=None, name="other"):
+        write_claude_transcript(
+            self.home / ".claude" / "projects" / "p" / f"{name}.jsonl",
+            str(cwd),
+        )
+        rc, out, err = self.run_cli(
+            ["ingest", "--scan", "--project", str(project or self.project)]
+        )
+        self.assertEqual(rc, 0)
+        return out
+
+    def test_ingest_scan_leaves_a_folder_with_a_longer_name_alone(self):
+        other = self.home / "proj-secret-client"
+        other.mkdir()
+        self._scan_after_session_in(other.resolve())
+        self.assertEqual(self.events_count(), 0)
+
+    def test_ingest_scan_leaves_a_session_that_mentions_the_project(self):
+        path = write_claude_transcript(
+            self.home / ".claude" / "projects" / "p" / "mention.jsonl",
+            str(self.home / "elsewhere"),
+        )
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "type": "assistant", "sessionId": CLAUDE_SID,
+                "cwd": str(self.project.resolve()),
+                "message": {"role": "assistant", "content": [
+                    {"type": "text", "text": "Now looking at the project."}]},
+            }) + "\n")
+        rc, out, err = self.run_cli(
+            ["ingest", "--scan", "--project", str(self.project)]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.events_count(), 0)
+        self.assertIn("skip", out)
+
+    def test_ingest_scan_includes_subfolders_of_the_same_repository(self):
+        (self.project / ".git").mkdir()
+        inner = self.project / "packages" / "api"
+        inner.mkdir(parents=True)
+        self._scan_after_session_in(inner.resolve())
+        self.assertEqual(self.events_count(), 1)
+
+    def test_ingest_scan_skips_another_repository_inside_the_folder(self):
+        # ~/dev is itself a repository here, and holds a client's.
+        (self.project / ".git").mkdir()
+        client = self.project / "client"
+        (client / ".git").mkdir(parents=True)
+        self._scan_after_session_in((client).resolve())
+        self.assertEqual(self.events_count(), 0)
+
+    def test_ingest_scan_of_a_plain_folder_takes_only_that_folder(self):
+        # No repository says that ~/dev/client belongs to ~/dev.
+        client = self.project / "client"
+        client.mkdir()
+        out = self._scan_after_session_in(client.resolve())
+        self.assertEqual(self.events_count(), 0)
+        self.assertIn(str(client.resolve()), out)  # skipped, and said so
+
+    def test_ingest_scan_follows_symlinks(self):
+        link = self.home / "link"
+        link.symlink_to(self.project, target_is_directory=True)
+        self._scan_after_session_in(link)
+        self.assertEqual(self.events_count(), 1)
+
+    def test_ingest_scan_treats_case_as_the_disk_does(self):
+        other_case = self.home / "PROJ"
+        same_folder = other_case.exists()  # true on a default Mac disk
+        self._scan_after_session_in(self.home.resolve() / "PROJ")
+        self.assertEqual(self.events_count(), 1 if same_folder else 0)
+
     def test_ingest_droid_transcript_with_agent_flag(self):
         # --agent droid skips source detection; the sniff (session_start
         # first line) would also find it, but the flag is the guarantee.

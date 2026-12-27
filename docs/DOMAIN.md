@@ -45,7 +45,13 @@ marks. SQLite can still manage WAL sidecars for concurrent readers.
    synchronous, local-only, wrapped so it always exits 0; failures log where
    `status` shows them. Grading is never in the hook path.
 5. **Per-project isolation.** Each project directory gets its own SQLite store;
-   Facts never cross projects.
+   Facts never cross projects. Hooks store a session under the exact folder
+   it ran in. `ingest --scan` takes the sessions that STARTED in the project
+   folder, or below it in the same git repository: not in a nested repository
+   or worktree, and not below a folder that is no repository. Symlinks are
+   resolved, and upper and lower case differ only if they do on the disk. What
+   a session says never counts. `ingest --transcript PATH --project DIR` is
+   the explicit way to file one elsewhere.
 6. **Redaction at rest.** Secrets are scrubbed deterministically at ingest, before
    storage — the local store never holds raw secrets, and nothing unredacted can
    ever leave the machine.

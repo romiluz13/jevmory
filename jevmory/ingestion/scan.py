@@ -3,8 +3,11 @@
 PLAN #2: `--scan` walks the agent transcript roots on disk and finds
 transcripts whose recorded working directory (cwd) belongs to the project.
 It never parses whole files; each candidate is sampled at the head
-(first _HEAD_BYTES bytes) and matched by string containment of the
-real project path, which keeps discovery cheap and side-effect free.
+(first _HEAD_BYTES bytes) for the folders it records, which keeps
+discovery cheap and side-effect free.
+
+Which project a session belongs to is decided by ``belongs_to_project``,
+from the folder the session started in, never from what it says.
 
 Scan is a read-only operation. Nothing is written, graded, or uploaded.
 
@@ -17,8 +20,11 @@ Roots (home resolves via JEVMORY_HOME when set, for tests/sandboxes):
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from .eventlog import default_home
@@ -26,9 +32,14 @@ from .eventlog import default_home
 _HEAD_BYTES = 64 * 1024  # enough to cover session_start + first turns
 
 
+# A recorded folder, as JSON. Inside a message its quotes are escaped, so a
+# session that prints another session's log does not match.
+_CWD_RE = re.compile(r'"cwd"\s*:\s*("(?:[^"\\]|\\.)*")')
+
+
 @dataclass(frozen=True)
 class DiscoveredTranscript:
-    """One transcript on disk whose session ran inside the project."""
+    """One transcript on disk that records a folder inside the project."""
 
     path: str
     source: str  # "claude" | "codex" | "droid"
@@ -51,23 +62,77 @@ def _head_text(path: Path) -> str:
         return ""
 
 
+def _same_folder(a: Path, b: Path) -> bool:
+    """One folder, whatever the spelling: on a disk that ignores case,
+    ``App`` and ``app`` are the same, and only the disk knows."""
+    try:
+        return a == b or os.path.samefile(a, b)
+    except OSError:  # one of them is gone
+        return False
+
+
+def _inside(folder: Path, project: Path) -> bool:
+    return any(_same_folder(f, project) for f in (folder, *folder.parents))
+
+
+def _repository(folder: Path) -> Path | None:
+    return next(
+        (f for f in (folder, *folder.parents) if (f / ".git").exists()), None
+    )
+
+
+def belongs_to_project(
+    cwd: str | None, project_dir: str | os.PathLike[str]
+) -> bool:
+    """Whether a session that started in ``cwd`` is one of the project's.
+
+    It is when ``cwd`` is the project folder, or a folder below it in the
+    same git repository. Below a folder that is no repository, and in a
+    repository or worktree nested in the project, nothing says the two are
+    one project, so the session stays out: ``~/dev`` must not collect every
+    client under it. Symlinks are resolved; case counts if the disk says so.
+    """
+    if not cwd or not os.path.isabs(cwd):
+        return False
+    folder = Path(os.path.realpath(cwd))
+    project = Path(os.path.realpath(os.path.expanduser(project_dir)))
+    if _same_folder(folder, project):
+        return True
+    if not _inside(folder, project):
+        return False
+    repository = _repository(project)
+    return repository is not None and _repository(folder) == repository
+
+
+def _recorded_folders(head: str) -> set[str]:
+    folders = set()
+    for match in _CWD_RE.finditer(head):
+        try:
+            folders.add(json.loads(match.group(1)))
+        except ValueError:
+            continue
+    return folders
+
+
 def discover_transcripts(
     project_dir: str | os.PathLike[str], *, home: Path | None = None
 ) -> list[DiscoveredTranscript]:
-    """Return transcripts whose recorded cwd matches project_dir, newest first.
+    """Transcripts that record a folder inside project_dir, newest first.
 
-    Matching is by string containment of the realpath'd project directory
-    inside the transcript head: agent logs embed the project path in
-    session metadata (claude "cwd" / codex "payload.cwd" / droid
-    session_start "cwd"). Containment
-    is a cheap pre-filter, not a proof: a transcript that merely PRINTS
-    another project's path inside its head can match. That is fine by
-    design — the parser's own session cwd decides where the event log
-    actually goes at ingest time, so a false positive costs one parse,
-    never a wrong store.
+    Agent logs keep it in session metadata (claude "cwd" / codex
+    "payload.cwd" / droid session_start "cwd"). This is a cheap pre-filter:
+    a session that started elsewhere and moved in also matches, so the
+    caller must ask ``belongs_to_project`` about the parsed session.
     """
 
-    real = os.path.realpath(os.path.expanduser(os.fspath(project_dir)))
+    project = Path(os.path.realpath(os.path.expanduser(project_dir)))
+
+    @lru_cache(maxsize=None)
+    def inside(cwd: str) -> bool:
+        return os.path.isabs(cwd) and _inside(
+            Path(os.path.realpath(cwd)), project
+        )
+
     base = home if home is not None else default_home()
     found: list[DiscoveredTranscript] = []
     for root, source in _roots(base):
@@ -80,7 +145,7 @@ def discover_transcripts(
                 mtime = path.stat().st_mtime
             except OSError:
                 continue
-            if real in _head_text(path):
+            if any(map(inside, _recorded_folders(_head_text(path)))):
                 found.append(DiscoveredTranscript(str(path), source, mtime))
     found.sort(key=lambda item: item.mtime, reverse=True)
     return found

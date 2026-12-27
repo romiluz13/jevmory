@@ -73,7 +73,11 @@ from jevmory.ingestion.eventlog import (
 )
 from jevmory.ingestion.extract import candidates_from_statements
 from jevmory.ingestion.redact import redactions_in
-from jevmory.ingestion.scan import detect_source, discover_transcripts
+from jevmory.ingestion.scan import (
+    belongs_to_project,
+    detect_source,
+    discover_transcripts,
+)
 from jevmory.judgment.client import (
     DEFAULT_ENDPOINT,
     KEV_ENDPOINT,
@@ -271,7 +275,7 @@ def _ingest_scan(args) -> int:
     if not found:
         print(
             f"no transcripts found for {project}\n"
-            "looked in (first 64KB of each *.jsonl, matching the project path):\n"
+            "looked in (first 64KB of each *.jsonl, for the folder it records):\n"
             f"  {default_home() / '.claude' / 'projects'}\n"
             f"  {default_home() / '.codex' / 'sessions'}\n"
             f"  {default_home() / '.factory' / 'sessions'}"
@@ -287,6 +291,12 @@ def _ingest_scan(args) -> int:
                 "droid": parse_droid_transcript,
             }[item.source]
             parsed = parser(item.path)
+            if not belongs_to_project(parsed.cwd, project):
+                print(
+                    f"  skip {item.path}: its session started in "
+                    f"{parsed.cwd}, not this project"
+                )
+                continue
             result = EventLog.for_project(project).append(parsed)
         except (OSError, ValueError) as exc:
             print(f"  skip {item.path}: {exc}")
@@ -958,7 +968,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--scan",
         action="store_true",
-        help="discover this project's transcripts under the agent roots",
+        help="ingest sessions that started in this project's folder, or "
+        "below it in the same git repository",
     )
     p.add_argument(
         "--test",
