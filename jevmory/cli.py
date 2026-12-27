@@ -38,6 +38,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -710,29 +712,40 @@ def _claude_settings_path() -> Path:
     return Path.home() / ".claude" / "settings.json"
 
 
-def _codex_config_path() -> Path:
-    return Path.home() / ".codex" / "config.toml"
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
-def _claude_hook_json() -> dict[str, Any]:
+def _hook_command() -> str:
+    """Run the hook with this interpreter and this copy of jevmory.
+
+    The ``python3`` an agent finds on PATH cannot import a jevmory that
+    lives in a virtual environment (pipx, uv) or in a source checkout.
+    """
+    package_root = Path(__file__).resolve().parent.parent
+    return (
+        f"PYTHONPATH={shlex.quote(str(package_root))} "
+        f"{shlex.quote(sys.executable)} -m jevmory.hook"
+    )
+
+
+def _hook_json(event: str) -> dict[str, Any]:
+    """Claude Code and Codex share this shape."""
     return {
         "hooks": {
-            "SessionEnd": [
+            event: [
                 {
                     "hooks": [
                         {
                             "type": "command",
-                            "command": "python3 -m jevmory.hook",
+                            "command": _hook_command(),
+                            "timeout": 60,
                         }
                     ]
                 }
             ]
         }
     }
-
-
-def _codex_notify_line() -> str:
-    return 'notify = ["python3", "-m", "jevmory.hook", "turn-ended"]'
 
 
 def _cmd_install(args, stdin_text: str | None) -> int:
@@ -746,7 +759,7 @@ def _cmd_install(args, stdin_text: str | None) -> int:
 
 
 def _install_claude(args) -> int:
-    snippet = json.dumps(_claude_hook_json(), indent=2) + "\n"
+    snippet = json.dumps(_hook_json("SessionEnd"), indent=2) + "\n"
     target = _claude_settings_path()
     print(f"\nadd to {target} (\"hooks\" merges with any you already have):")
     print(snippet, end="")
@@ -762,33 +775,39 @@ def _install_claude(args) -> int:
 
 
 def _patch_claude_settings() -> int:
-    target = _claude_settings_path()
+    return _add_hook(_claude_settings_path(), "SessionEnd")
+
+
+def _add_hook(target: Path, event: str) -> int:
+    """Append jevmory's hook to a JSON hooks file, keeping what is there.
+
+    A file jevmory does not understand is refused as it is; any other is
+    backed up beside itself before the write.
+    """
     try:
-        if target.exists():
-            data = json.loads(target.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return _fail(f"{target} is not a JSON object; merge by hand")
-        else:
-            data = {}
-        hooks = data.get("hooks")
-        if hooks is None:
-            hooks = {}
+        existing = target.exists()
+        data = json.loads(target.read_text(encoding="utf-8")) if existing else {}
+        if not isinstance(data, dict):
+            return _fail(f"{target} is not a JSON object; merge by hand")
+        hooks = data.setdefault("hooks", {})
         if not isinstance(hooks, dict):
             return _fail(f"{target}: \"hooks\" is not an object; merge by hand")
-        session_end = hooks.get("SessionEnd")
-        if session_end is None:
-            session_end = []
-        if not isinstance(session_end, list):
-            return _fail(f"{target}: hooks.SessionEnd is not a list; merge by hand")
-        if any(
-            "jevmory.hook" in json.dumps(entry) for entry in session_end
-        ):
-            print(f"already installed: {target}")
+        entries = hooks.setdefault(event, [])
+        if not isinstance(entries, list):
+            return _fail(f"{target}: hooks.{event} is not a list; merge by hand")
+        if any("jevmory.hook" in json.dumps(entry) for entry in entries):
+            print(
+                f"already installed: {target} (after moving or reinstalling "
+                "jevmory, delete its entry and run this again)"
+            )
             return 0
-        session_end.extend(_claude_hook_json()["hooks"]["SessionEnd"])
-        hooks["SessionEnd"] = session_end
-        data["hooks"] = hooks
+        entries.extend(_hook_json(event)["hooks"][event])
         target.parent.mkdir(parents=True, exist_ok=True)
+        if existing:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            backup = target.with_name(f"{target.name}.{stamp}.bak")
+            shutil.copy2(target, backup)
+            print(f"backup:  {backup}")
         target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     except (OSError, ValueError) as exc:
         return _fail(f"cannot patch {target}: {exc}; merge by hand")
@@ -797,26 +816,41 @@ def _patch_claude_settings() -> int:
 
 
 def _install_codex(args) -> int:
-    target = _codex_config_path()
-    print(f"\nadd to {target}:")
-    print("[features]")
-    print("hooks = true")
-    print()
-    print(_codex_notify_line())
+    """Codex capture runs on its ``Stop`` hook, whose documented input names
+    the transcript (https://learn.chatgpt.com/docs/hooks). ``notify`` sends
+    no transcript, and ``SessionEnd`` is cut off after 3 seconds at most.
+    ``config.toml`` is never touched: the user's settings live there, and
+    the standard library cannot write TOML.
+    """
+    target = _codex_home() / "hooks.json"
+    print(f"\nadd to {target} (\"hooks\" merges with any you already have):")
+    print(json.dumps(_hook_json("Stop"), indent=2))
     print(
-        "what it does: Codex runs the notify command with the turn payload as\n"
-        "argv after each turn; jevmory scans argv (and stdin) for the payload,\n"
-        "ingests the transcript it names into this project's local store, and\n"
-        "always exits 0. If a payload shape ever changes, `jevmory ingest\n"
-        "--scan` is the guaranteed fallback."
+        "what it does: after each turn Codex pipes the session's transcript\n"
+        "path and folder to the hook on stdin; jevmory ingests what is new\n"
+        "into that project's local store and always exits 0.\n"
+        "then, in Codex: run /hooks and trust this hook. Codex skips it until\n"
+        "you do. `jevmory status` shows the last ingest, and `jevmory ingest\n"
+        "--scan` works without any hook."
     )
+    if _has_old_notify():
+        print(
+            "also: remove the old notify line from "
+            f"{_codex_home() / 'config.toml'}; it never captured a session"
+        )
     if not args.yes:
         print("(print-only: jevmory never patches agent config without --yes)")
         return 0
-    return _fail(
-        f"jevmory does not edit {target}: a config this personal is yours to "
-        "change. Add the lines above by hand"
-    )
+    return _add_hook(target, "Stop")
+
+
+def _has_old_notify() -> bool:
+    """The line jevmory 0.4.0 and older wrote into Codex's config."""
+    try:
+        text = (_codex_home() / "config.toml").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return False
+    return '"jevmory.hook", "turn-ended"' in text
 
 
 # --- hook passthrough ----------------------------------------------------------

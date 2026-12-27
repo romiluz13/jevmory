@@ -17,6 +17,8 @@ import contextlib
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -767,8 +769,7 @@ class CliTest(unittest.TestCase):
             ["install", "--agent", "codex", "--project", str(self.project)]
         )
         self.assertEqual(rc, 0)
-        self.assertIn("notify = ", out)
-        self.assertIn("hooks = true", out)
+        self.assertNotIn("notify", out)
         self.assertIn("(print-only", out)
 
 
@@ -794,7 +795,14 @@ class InstallPatchTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         data = json.loads(target.read_text(encoding="utf-8"))
         command = data["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
-        self.assertEqual(command, "python3 -m jevmory.hook")
+        # the interpreter jevmory runs on: in a pipx or uv install, the
+        # python3 on PATH cannot import it
+        self.assertIn(sys.executable, command)
+        done = subprocess.run(
+            command, shell=True, cwd="/", input="{}", capture_output=True,
+            text=True, env={"HOME": str(self.base), "PATH": "/usr/bin:/bin"},
+        )
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     def test_patch_claude_settings_merges_with_existing_hooks(self):
         target = self.base / "settings.json"
@@ -806,6 +814,7 @@ class InstallPatchTest(unittest.TestCase):
             rc = _patch_claude_settings()
         self.assertEqual(rc, 0)
         data = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(len(list(self.base.glob("settings.json.*.bak"))), 1)
         self.assertIn("PreToolUse", data["hooks"])  # untouched
         self.assertIn("SessionEnd", data["hooks"])  # added
         self.assertEqual(data["model"], "x")
@@ -871,6 +880,105 @@ class InstallCodexTest(unittest.TestCase):
     def test_no_config_toml_is_created(self):
         self.install("--yes")
         self.assertFalse(self.config.exists())
+
+    # --- hooks.json ---
+
+    def hooks_file(self):
+        return self.codex / "hooks.json"
+
+    def stop_commands(self):
+        data = json.loads(self.hooks_file().read_text(encoding="utf-8"))
+        return [
+            hook["command"]
+            for group in data["hooks"]["Stop"] for hook in group["hooks"]
+        ]
+
+    def test_print_only_by_default(self):
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0)
+        self.assertIn('"Stop"', out)
+        self.assertIn("(print-only", out)
+        self.assertEqual(list(self.codex.iterdir()), [])
+
+    def test_the_installed_hook_stores_a_codex_session(self):
+        # The payload is the documented Stop input; the transcript is the
+        # rollout fixture. Codex runs the command in a shell.
+        self.assertEqual(self.install("--yes")[0], 0)
+        project = self.home / "proj"
+        project.mkdir()
+        rollout = self.codex / "sessions" / "2026" / "rollout-x.jsonl"
+        rollout.parent.mkdir(parents=True)
+        rollout.write_bytes(
+            (Path(__file__).parent / "fixtures" / "codex_session.jsonl")
+            .read_bytes()
+        )
+        payload = {
+            "session_id": CODEX_SID, "transcript_path": str(rollout),
+            "cwd": str(project), "hook_event_name": "Stop", "model": "m",
+            "permission_mode": "default", "turn_id": "t1",
+            "stop_hook_active": False, "last_assistant_message": "Done.",
+        }
+        [command] = self.stop_commands()
+        done = subprocess.run(
+            command, shell=True, cwd=project, input=json.dumps(payload),
+            env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"},
+            capture_output=True, text=True,
+        )
+        # Codex reads the output of a Stop hook: nothing means carry on
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        conn = connect(store_path(project, home=self.home))
+        self.addCleanup(conn.close)
+        sources = conn.execute("SELECT DISTINCT source FROM events").fetchall()
+        self.assertEqual(sources, [("codex",)])
+
+    def test_existing_hooks_are_kept_and_backed_up(self):
+        before = json.dumps({"hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": "mine"}]}],
+            "PreToolUse": [{"matcher": "Bash", "hooks": []}],
+        }})
+        self.hooks_file().write_text(before, encoding="utf-8")
+        self.assertEqual(self.install("--yes")[0], 0)
+        self.assertEqual(self.stop_commands()[0], "mine")
+        self.assertEqual(len(self.stop_commands()), 2)
+        self.assertIn("PreToolUse", self.hooks_file().read_text())
+        [backup] = self.codex.glob("hooks.json.*.bak")
+        self.assertEqual(backup.read_text(encoding="utf-8"), before)
+
+    def test_installing_twice_changes_nothing(self):
+        self.install("--yes")
+        before = self.hooks_file().read_bytes()
+        rc, out, err = self.install("--yes")
+        self.assertEqual(rc, 0)
+        self.assertIn("already installed", out)
+        self.assertEqual(self.hooks_file().read_bytes(), before)
+        self.assertEqual(list(self.codex.glob("*.bak")), [])
+
+    def test_a_file_it_does_not_understand_is_refused_untouched(self):
+        for text in ("{not json", "[]", '{"hooks": []}',
+                     '{"hooks": {"Stop": "x"}}'):
+            with self.subTest(text):
+                self.hooks_file().write_text(text, encoding="utf-8")
+                rc, out, err = self.install("--yes")
+                self.assertEqual(rc, 1)
+                self.assertIn("by hand", err)
+                self.assertEqual(self.hooks_file().read_text(), text)
+        self.assertEqual(list(self.codex.glob("*.bak")), [])
+
+    def test_codex_home_is_where_codex_looks(self):
+        other = self.home / "other"
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(other)}):
+            self.assertEqual(self.install("--yes")[0], 0)
+        self.assertTrue((other / "hooks.json").exists())
+        self.assertFalse(self.hooks_file().exists())
+
+    def test_what_the_user_still_has_to_do_is_said(self):
+        self.config.write_text(
+            'notify = ["python3", "-m", "jevmory.hook", "turn-ended"]\n',
+            encoding="utf-8",
+        )
+        rc, out, err = self.install("--yes")
+        self.assertIn("/hooks", out)  # Codex runs a hook only once trusted
+        self.assertIn(f"remove the old notify line from {self.config}", out)
 
 
 if __name__ == "__main__":

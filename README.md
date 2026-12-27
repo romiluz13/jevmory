@@ -41,7 +41,7 @@ that evidence, verdict by verdict.
   be wrong or outdated; provenance does not establish truth.
 - 🔌 **Agent-agnostic** — a one-command Claude Code plugin, an MCP
   server (`status` / `recall` / `fact`) for Codex CLI, Cursor, and any
-  MCP client, and Codex notify hooks. Same store, same receipts.
+  MCP client, and a Codex `Stop` hook. Same store, same receipts.
 - 🛡️ **Local by architecture** — Python 3 stdlib only, per-project
   SQLite, secrets redacted at rest before storage, and grading gated
   behind an explicit per-project opt-in. No opt-in → nothing leaves.
@@ -87,8 +87,8 @@ git clone https://github.com/romiluz13/jevmory && cd jevmory
 
 # in your project:
 jevmory init                     # setup; the store appears on first ingest
-jevmory install --agent claude   # prints the Claude Code SessionEnd hook JSON
-jevmory install --agent codex    # prints the Codex notify snippet (--yes patches config)
+jevmory install --agent claude   # prints the SessionEnd hook; --yes adds it (not needed with the plugin)
+jevmory install --agent codex    # prints the Stop hook; --yes adds it to ~/.codex/hooks.json
 
 # stay fully local (nothing ever leaves):
 jevmory ingest --scan            # finds this project's transcripts and ingests
@@ -126,7 +126,7 @@ output shown above, with real Jev judgments behind the numbers.
 ```mermaid
 flowchart LR
     CC["Claude Code<br/>(SessionEnd hook)"] -->|redacted at rest| DB[("per-project SQLite<br/>+ FTS")]
-    CX["Codex CLI<br/>(notify hook)"] -->|redacted at rest| DB
+    CX["Codex CLI<br/>(Stop hook)"] -->|redacted at rest| DB
     DB -->|"distill: opt-in Jev grading"| J["raw judgments<br/>(receipts)"]
     J --> F["facts:<br/>verbatim quotes"]
     F --> MD["jevmory.md<br/>(project root)"]
