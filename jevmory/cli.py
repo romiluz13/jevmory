@@ -205,9 +205,10 @@ def _cmd_init(args, stdin_text: str | None) -> int:
         print(f"marker:   {marker} (created)")
         print(
             "you have opted in: `jevmory distill` and `jevmory audit` may send\n"
-            "  redacted candidate text + surrounding context to the TypeSafe Jev\n"
-            "  API (api.typesafe.ai) for grading. Remove the marker file any time\n"
-            "  to stop all egress; queued events are kept."
+            "  redacted quotes from sessions, remembered facts and the audited\n"
+            "  memory file to the TypeSafe Jev API (api.typesafe.ai) for grading;\n"
+            "  SECURITY.md lists every field. Remove the marker file any time to\n"
+            "  stop all egress; queued events are kept."
         )
     else:
         print(f"marker:   {marker} (absent)")
@@ -609,8 +610,9 @@ def _cmd_status(args, stdin_text: str | None) -> int:
     _hook_status(project)
     print(
         "privacy:      ingest/scan/status/hooks are always local. Grading sends\n"
-        "              redacted candidate text + ≤800-char context to the TypeSafe\n"
-        "              Jev API, only when the marker exists and a key is set."
+        "              redacted quotes from sessions, facts and the audited file to\n"
+        "              the TypeSafe Jev API, only when the marker exists and a key\n"
+        "              is set."
     )
     return 0
 

@@ -2,10 +2,11 @@
 
 Applied to every statement BEFORE it is stored (``EventLog.append``) and
 to captured context (context is built from already-redacted events;
-``redact`` is idempotent, so double application is safe). Nothing
-unredacted can ever leave the machine (privacy statement: only redacted
-candidate quotes + minimal project context leave, and only during an
-opted-in distill/audit).
+``redact`` is idempotent, so double application is safe). Applied again
+wherever text goes on to a model, because a store may have been written
+under older, narrower patterns: ``JevClient.ask`` redacts the whole request
+state, the audit redacts the memory file it reads, and every ``Fact`` is
+redacted as it is read, before recall, MCP or ``jevmory.md`` show it.
 
 Patterns, applied in order, most specific first:
 
@@ -175,18 +176,34 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def _apply(text: str) -> tuple[str, int]:
+def _apply(text: str, *, keep_lines: bool = False) -> tuple[str, int]:
     """Sequentially apply every rule; returns (redacted text, replacements done).
 
     Rules run in order on the evolving text (a JWT consumed by the
-    bearer rule is not counted again by the JWT rule).
+    bearer rule is not counted again by the JWT rule). ``keep_lines`` puts
+    back the line breaks a replacement swallowed.
     """
+
+    def substitute(pattern, replacement, text):
+        def one(match: re.Match[str]) -> str:
+            out = (
+                match.expand(replacement)
+                if isinstance(replacement, str)
+                else replacement(match)
+            )
+            if keep_lines:
+                swallowed = match.group(0).count("\n") - out.count("\n")
+                out += "\n" * swallowed
+            return out
+
+        return pattern.subn(one, text)
+
     count = 0
     for pattern, replacement in _RULES:
-        text, n = pattern.subn(replacement, text)
+        text, n = substitute(pattern, replacement, text)
         count += n
     for pattern in _CREDENTIAL_ASSIGNMENT_RES:
-        text, n = pattern.subn(_credential_assignment_repl, text)
+        text, n = substitute(pattern, _credential_assignment_repl, text)
         count += n
     text, n = _HEX_RUN_RE.subn("[redacted:token]", text)
     count += n
@@ -203,6 +220,11 @@ def redact(text: str) -> str:
     if not text:
         return text
     return _apply(text)[0]
+
+
+def redact_document(text: str) -> str:
+    """``redact`` for a whole file: every line keeps its line number."""
+    return _apply(text, keep_lines=True)[0]
 
 
 def redactions_in(text: str) -> int:

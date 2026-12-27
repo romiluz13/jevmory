@@ -38,8 +38,10 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Sequence
 
+from jevmory.ingestion.redact import redact
 from jevmory.memory.schema import column_exists
 from jevmory.thresholds import (
     FTS_KEEP_TOP,
@@ -129,12 +131,17 @@ class Fact:
         return "recorded", self.last_supported_at or self.created_at
 
 
+# Dedupe reads every active fact once per candidate.
+_redact = lru_cache(maxsize=4096)(redact)
+
+
 def _row_to_fact(row: sqlite3.Row | tuple) -> Fact:
     return Fact(
         id=row[0],
         project=row[1],
-        claim=row[2],
-        context=row[3],
+        # redacted again: the row may predate today's patterns
+        claim=_redact(row[2]),
+        context=row[3] and _redact(row[3]),
         category=row[4],
         significance=row[5],
         confidence=row[6],
@@ -405,11 +412,12 @@ def mark_verified(
 
 
 def _remove_from_fts(conn: sqlite3.Connection, fact: Fact) -> None:
-    """External-content FTS5 delete — must carry the EXACT indexed claim."""
+    """External-content FTS5 delete — must carry the EXACT indexed claim,
+    so it is taken from the row: ``fact.claim`` is redacted on read."""
     conn.execute(
         "INSERT INTO facts_fts (facts_fts, rowid, claim) "
-        "VALUES ('delete', ?, ?)",
-        (fact.id, fact.claim),
+        "SELECT 'delete', id, claim FROM facts WHERE id = ?",
+        (fact.id,),
     )
 
 
@@ -507,8 +515,9 @@ def reactivate(
         ).fetchone()
         if not indexed:
             conn.execute(
-                "INSERT INTO facts_fts (rowid, claim) VALUES (?, ?)",
-                (fact_id, fact.claim),
+                "INSERT INTO facts_fts (rowid, claim) "
+                "SELECT id, claim FROM facts WHERE id = ?",
+                (fact_id,),
             )
     updated = get_fact(conn, fact_id)
     assert updated is not None

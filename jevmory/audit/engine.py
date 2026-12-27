@@ -11,7 +11,7 @@ Composes the M2/M3/M4 layers into one run:
 3. STAGE 2 — everything unanchored: assemble the evidence pool (the
    ``AUDIT_EVIDENCE_FACTS`` most recent active facts and the
    ``AUDIT_EVIDENCE_STATEMENTS`` most recently ingested statements,
-   both already redacted at rest), plan Phase C batches (greedy,
+   both redacted and cut to short quotes), plan Phase C batches (greedy,
    evidence shared across requests);
 4. ask the client (``JevClient`` live, ``FakeJev`` offline — anything
    with an ``ask(state, questions)`` method);
@@ -31,7 +31,7 @@ M6) owns exit codes and messaging. Nothing is silently swallowed.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, Callable, Mapping, Sequence
 
 from jevmory.audit.anchor import anchor_map
@@ -48,6 +48,7 @@ from jevmory.audit.rules import (
     line_verdict,
 )
 from jevmory.ingestion.extract import truncate
+from jevmory.ingestion.redact import redact, redact_document
 from jevmory.judgment.batch import Batch
 from jevmory.judgment.errors import JevError
 from jevmory.judgment.tokens import json_chars
@@ -80,7 +81,16 @@ def run_audit(
     now: str | None = None,
 ) -> AuditReport:
     """Audit one memory file against the project's store. See module docstring."""
-    lines = parse_memory_file(memory_file_text)
+    # Before parsing, for secrets that span lines or lose their shape with
+    # the markup; and after, for those the markup was hiding.
+    lines = [
+        replace(
+            line,
+            text=redact(line.text),
+            section=line.section and redact(line.section),
+        )
+        for line in parse_memory_file(redact_document(memory_file_text))
+    ]
     if not lines:
         # zero spend: no run row, no api calls, empty report
         return build_report(
@@ -154,12 +164,17 @@ def run_audit(
     )
 
 
+def _quote(text: str) -> str:
+    return truncate(redact(text), AUDIT_EVIDENCE_MAX_CHARS)
+
+
 def _evidence_pool(
     conn: sqlite3.Connection, project: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The evidence: most recent active facts + most recent statements.
 
-    Both redacted at rest already (invariant 6). Most recent = highest
+    Redacted at rest (invariant 6) and once more here, for text stored
+    under older patterns. Most recent = highest
     fact id / highest events rowid (ingest order); presented oldest
     first so the state reads chronologically. Each quote is cut to
     ``AUDIT_EVIDENCE_MAX_CHARS``, and the oldest go while the pool is over
@@ -173,7 +188,7 @@ def _evidence_pool(
         (project, AUDIT_EVIDENCE_FACTS),
     ).fetchall()
     facts = [
-        {"id": row[0], "text": truncate(row[1], AUDIT_EVIDENCE_MAX_CHARS)}
+        {"id": row[0], "text": _quote(row[1])}
         for row in reversed(fact_rows)
     ]
 
@@ -187,7 +202,7 @@ def _evidence_pool(
         {
             "id": row[0],
             "role": row[1],
-            "text": truncate(row[2], AUDIT_EVIDENCE_MAX_CHARS),
+            "text": _quote(row[2]),
             "ts": row[3],
         }
         for row in reversed(statement_rows)
