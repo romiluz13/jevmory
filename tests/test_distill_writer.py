@@ -34,6 +34,7 @@ def make_fact(
     updated_at="2026-09-01T00:00:00Z",
     last_supported_at="2026-09-01T00:00:00Z",
     verified_at=None,
+    said_at="2026-09-01T00:00:00Z",
     **overrides,
 ):
     fields = dict(
@@ -42,6 +43,7 @@ def make_fact(
         source_event_ids=("ev1",), support_count=support_count,
         ask_seen_count=0, created_at=created_at, updated_at=updated_at,
         last_supported_at=last_supported_at, verified_at=verified_at,
+        said_at=said_at,
     )
     fields.update(overrides)
     return Fact(**fields)
@@ -133,10 +135,16 @@ class RenderDistillMdTest(unittest.TestCase):
         self.assertIn("said Sep 1 · legacy audit mark Sep 17", md)
         self.assertNotIn("unverified", md)
 
-    def test_vintage_phrase_falls_back_to_created_at(self):
-        fact = make_fact(last_supported_at=None)
+    def test_unknown_said_date_is_labelled_recorded(self):
+        fact = make_fact(said_at=None, last_supported_at=None)
         md = render_jevmory([fact], now=NOW)
-        self.assertIn("said Sep 1 · unverified", md)
+        self.assertIn("recorded Sep 1 · unverified", md)
+        self.assertNotIn("said Sep", md)
+
+    def test_said_date_from_another_year_carries_the_year(self):
+        fact = make_fact(said_at="2025-09-01T00:00:00Z")
+        md = render_jevmory([fact], now=NOW)
+        self.assertIn("said Sep 1, 2025 · stale", md)
 
     def test_single_session_wording(self):
         md = render_jevmory(
@@ -149,12 +157,12 @@ class RenderDistillMdTest(unittest.TestCase):
         self.assertIn("seen 1 time", fallback)
 
     def test_stale_badge_is_visual_only(self):
-        fact = make_fact(last_supported_at="2026-05-01T00:00:00Z")
+        fact = make_fact(said_at="2026-05-01T00:00:00Z")
         md = render_jevmory([fact], now=NOW)
         self.assertIn("said May 1 · stale · unverified", md)
         # same fact, recent now: identical confidence (no decay, ever)
         fresh = render_jevmory(
-            [make_fact(last_supported_at="2026-09-18T00:00:00Z")], now=NOW
+            [make_fact(said_at="2026-09-18T00:00:00Z")], now=NOW
         )
         self.assertIn("confidence **0.80**", fresh)
         self.assertNotIn("stale", fresh)

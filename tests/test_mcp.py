@@ -116,7 +116,7 @@ class ToolsTest(McpTestCase):
         })
 
         self.assertTrue(result.get("isError"))
-        self.assertIn("jevmory init", result["content"][0]["text"])
+        self.assertIn("jevmory status", result["content"][0]["text"])
         conn = connect(store_path(str(self.project)))
         try:
             self.assertEqual(tuple(conn.iterdump()), before)

@@ -8,6 +8,7 @@
                     [--backend typesafe|kev]
     jevmory resolve <fact_id> --keep-new|--keep-old [--project DIR]
     jevmory status  [--project DIR]
+    jevmory backfill [--dry-run] [--project DIR]
     jevmory install --agent claude|codex [--project DIR] [--yes]
 
 Privacy by architecture (PLAN #4) is enforced here, at the boundary:
@@ -39,6 +40,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -81,8 +83,13 @@ from jevmory.judgment.client import (
 from jevmory.judgment.errors import JevError
 from jevmory.judgment.fake import MODE_NORMAL, FakeJev
 from jevmory.mcp import serve as mcp_serve
-from jevmory.memory.facts import ask_facts
-from jevmory.memory.schema import connect, migrate
+from jevmory.memory.facts import ask_facts, backfill_said_at
+from jevmory.memory.schema import (
+    SchemaVersionError,
+    connect,
+    connect_readonly,
+    migrate,
+)
 from jevmory.recall import render_recall
 
 # Payload keys the hook recognizes (kept in sync with jevmory.hook).
@@ -405,6 +412,7 @@ def _cmd_distill(args, stdin_text: str | None) -> int:
             render_jevmory(
                 report.facts,
                 report.ask_pairs,
+                now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 sessions_by_fact=dict(report.sessions_by_fact),
             ),
             force=args.force,
@@ -545,6 +553,13 @@ def _cmd_status(args, stdin_text: str | None) -> int:
     ):
         print(f"facts:        {count:3} {status}")
 
+    undated = backfill_said_at(conn, project=slug, dry_run=True)
+    if undated:
+        print(
+            f"said dates:   {len(undated)} facts have a missing or older "
+            "said date — jevmory backfill --dry-run"
+        )
+
     row = conn.execute(
         "SELECT kind, started_at, stats, error FROM runs "
         "WHERE project = ? ORDER BY id DESC LIMIT 1",
@@ -623,6 +638,47 @@ def _hook_status(project: str) -> None:
         print("last ingest:  none (hooks not installed or no session ended yet)")
     if error:
         print(f"last error:   {error.get('ts')} — {error.get('error')}")
+
+
+# --- backfill ------------------------------------------------------------------
+
+
+def _cmd_backfill(args, stdin_text: str | None) -> int:
+    project = _project_dir(args.project)
+    path = store_path(project)
+    if not path.exists():
+        print(f"no store for {project} — nothing to backfill")
+        return 0
+    if args.dry_run:
+        try:
+            conn = connect_readonly(path)
+        except SchemaVersionError:
+            return _fail(
+                "store is from a different jevmory version; "
+                "`jevmory status --project DIR` upgrades an older one"
+            )
+    else:
+        conn = _open_store(project)
+    changes = backfill_said_at(
+        conn, project=project_slug(project), dry_run=args.dry_run
+    )
+    for fact, stamp in changes:
+        claim = " ".join(fact.claim.split())
+        label, shown = fact.dated()
+        print(
+            f"  fact {fact.id}: said {stamp[:10]} "
+            f"({'now shows' if args.dry_run else 'was'} {label} {shown[:10]})"
+            f"  {claim[:60]}"
+        )
+    if args.dry_run:
+        print(
+            f"dry run: {len(changes)} facts would get a said date; "
+            "nothing written"
+        )
+    else:
+        print(f"backfill: {len(changes)} facts got a said date")
+        print("jevmory.md shows the new dates after the next `jevmory distill`")
+    return 0
 
 
 # --- install -------------------------------------------------------------------
@@ -950,6 +1006,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--project", metavar="DIR")
     p.set_defaults(func=_cmd_status)
+
+    p = sub.add_parser(
+        "backfill",
+        help="set said dates from source events (writes said_at only)",
+    )
+    p.add_argument(
+        "--dry-run", action="store_true", help="show the dates; write nothing"
+    )
+    p.add_argument("--project", metavar="DIR")
+    p.set_defaults(func=_cmd_backfill)
 
     p = sub.add_parser(
         "recall",

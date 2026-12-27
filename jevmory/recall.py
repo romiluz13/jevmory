@@ -91,9 +91,10 @@ def render_recall(
             f"legacy audit mark {fact.verified_at[:10]}"
             if fact.verified_at else "unverified"
         )
+        label, stamp = fact.dated()
         lines.append(
             f"- {claim}  "
-            f"[durability conf {fact.confidence:.2f} · said {fact.created_at[:10]} "
+            f"[durability conf {fact.confidence:.2f} · {label} {stamp[:10]} "
             f"· {vintage}]"
         )
     lines.append(

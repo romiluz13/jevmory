@@ -86,9 +86,10 @@ def _claim_line(fact) -> str:
     claim = fact.claim if len(fact.claim) <= CLAIM_WIDTH else (
         fact.claim[: CLAIM_WIDTH - 1].rstrip() + "…"
     )
+    label, stamp = fact.dated()
     return (
         f"- {claim}  [durability conf {fact.confidence:.2f} · {fact.category} "
-        f"· support {fact.support_count} · said {fact.created_at[:10]} "
+        f"· support {fact.support_count} · {label} {stamp[:10]} "
         f"· {_vintage(fact)}]"
     )
 
@@ -192,12 +193,13 @@ def tool_fact(args: dict[str, Any]) -> str:
         fact = get_fact(conn, fact_id)
         if fact is None:
             return f"no fact {fact_id} in this project's store"
+        label, stamp = fact.dated()
         lines = [
             f"fact {fact.id}  [{fact.status}]",
             f"  claim:    {fact.claim}",
             f"  category: {fact.category}   significance {fact.significance:.2f}",
             f"  durability conf {fact.confidence:.2f} · support {fact.support_count} "
-            f"· said {fact.created_at[:10]} · {_vintage(fact)}",
+            f"· {label} {stamp[:10]} · {_vintage(fact)}",
         ]
         if fact.context:
             context = fact.context if len(fact.context) <= CLAIM_WIDTH else (
