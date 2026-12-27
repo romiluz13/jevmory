@@ -369,6 +369,8 @@ def _read_stdin() -> str:
 
 def _cmd_distill(args, stdin_text: str | None) -> int:
     project = _project_dir(args.project)
+    if not Path(project).is_dir():
+        return _fail(f"project dir {project} does not exist")
     slug = project_slug(project)
     conn = _open_store(project)
 

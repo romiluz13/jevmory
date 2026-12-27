@@ -349,6 +349,18 @@ class CliTest(unittest.TestCase):
              "--project", str(self.project)]
         )
 
+    def test_distill_missing_project_fails_before_opening_store(self):
+        missing = self.home / "missing"
+        for flags in (["--offline"], []):
+            with self.subTest(flags=flags):
+                rc, out, err = self.run_cli(
+                    ["distill", *flags, "--project", str(missing)]
+                )
+                self.assertEqual(rc, 1)
+                self.assertIn(f"project dir {missing.resolve()} does not exist", err)
+                self.assertFalse(missing.exists())
+                self.assertFalse(store_path(missing).exists())
+
     def test_distill_offline_runs_the_whole_pipeline(self):
         self._ingested()
         rc, out, err = self.run_cli(
