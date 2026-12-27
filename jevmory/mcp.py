@@ -325,7 +325,7 @@ def dispatch(method: str, params: dict[str, Any]) -> dict[str, Any] | None:
         requested = params.get("protocolVersion")
         return {
             "protocolVersion": requested or PROTOCOL_VERSION,
-            "capabilities": {},
+            "capabilities": {"tools": {}},
             "serverInfo": {"name": "jevmory", "version": __version__},
             "instructions": _INSTRUCTIONS,
         }

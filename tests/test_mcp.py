@@ -11,6 +11,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -199,6 +201,43 @@ class ResolveProjectTest(unittest.TestCase):
     def test_env_falls_back_to_cwd(self):
         os.environ["JEVMORY_PROJECT"] = os.getcwd()
         self.assertEqual(resolve_project(None), os.path.realpath(os.getcwd()))
+
+
+class HandshakeTest(McpTestCase):
+    """The server as a client launches it: a process on stdio. A client
+    lists tools only when ``initialize`` announced the capability."""
+
+    def test_a_client_that_follows_the_spec_finds_the_tools(self):
+        server = subprocess.Popen(
+            [sys.executable, "-m", "jevmory.mcp"],
+            cwd=Path(__file__).resolve().parent.parent,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(server.wait)
+        self.addCleanup(server.stdout.close)
+        self.addCleanup(server.stdin.close)
+
+        def send(message):
+            server.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+            server.stdin.flush()
+
+        def request(request_id, method, params):
+            send({"id": request_id, "method": method, "params": params})
+            reply = json.loads(server.stdout.readline())
+            self.assertEqual(reply["id"], request_id)
+            return reply["result"]
+
+        hello = request(1, "initialize", {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "test-client", "version": "1"},
+        })
+        send({"method": "notifications/initialized"})
+        self.assertIsInstance(hello["capabilities"].get("tools"), dict)
+        listed = request(2, "tools/list", {})
+        self.assertEqual(
+            [tool["name"] for tool in listed["tools"]],
+            ["status", "recall", "fact"],
+        )
 
 
 class ServeTest(McpTestCase):
