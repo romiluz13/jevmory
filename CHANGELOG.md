@@ -8,6 +8,37 @@ and this project adheres to
 
 ## Unreleased
 
+## [0.4.1] - 2026-12-27
+
+Upgrading: run `jevmory status` in each project. If you ever ran
+`jevmory distill --offline`, it withdraws the made-up facts that left behind.
+If you installed the Codex integration, run
+`jevmory install --agent codex --yes` again and remove the old `notify` line
+it points to.
+
+### Changed
+
+- `--offline` is a preview. `distill` and `audit` work on a copy of the store in memory, label their output `SIMULATED` and save nothing: no facts, no receipts, no `jevmory.md`. Commands no longer suggest it as the way to stay local; that is `--backend kev`.
+- `jevmory install --agent codex` installs a `Stop` hook in `~/.codex/hooks.json` (or `$CODEX_HOME`). Codex runs it only after you trust it with `/hooks`.
+- `ingest --scan` takes only sessions that started in the project's folder, or in a subfolder of the same git repository, and names the ones it skips.
+- An audit judges at most the first 2,000 characters of a memory line, and says so, and quotes at most 600 characters of any stored statement.
+
+### Fixed
+
+- The MCP server announces its `tools` capability. Clients that follow the protocol saw a server without tools.
+- Codex sessions are captured. The `notify` command used before never receives a transcript path, so every session was skipped.
+- The installers keep your configuration: `config.toml` is never edited (`--yes` used to replace your own `notify`, or break a multi-line one), hook files are backed up before a write, and a file jevmory does not understand is left alone.
+- Installed hooks name the Python that jevmory runs on. `python3` on PATH cannot import a pipx or uv install.
+- `ingest --scan` no longer files another project's sessions under this one when their folder names look alike. A store that already mixed projects cannot be sorted out, because statements do not record their folder: delete the store and scan again.
+- One very long line or statement no longer stops an audit.
+- Facts that `distill --offline` saved as real ones are retired, support it added to other facts is taken back, and the statements wait for real grading again. This happens the first time the store is opened for writing; nothing is deleted.
+- The README labels its sample report as the scripted demo, claims no live result, and documents an install that works from GitHub (#3).
+
+### Security
+
+- Redaction covers the credentials that configuration files hold: more vendor keys, `Authorization` headers, passwords in addresses and command lines, prefixed names such as `DB_PASSWORD`, and private keys cut off before their end.
+- Everything sent to a model is redacted on the way out, including the memory file being audited and text stored before this version, as is everything recall, the MCP tools and `jevmory.md` show. `SECURITY.md` and `docs/PRIVACY.md` list exactly what is sent. Text already stored stays as it is on disk; if it holds a secret, delete the store and ingest again.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added
@@ -149,6 +180,7 @@ where every fact is a verbatim quote graded by calibrated confidence.
   enforced by a packaging test that AST-scans the package.
 - No LLM generation anywhere: Jev judges; code selects and composes.
 
+[0.4.1]: https://github.com/romiluz13/jevmory/releases/tag/v0.4.1
 [0.4.0]: https://github.com/romiluz13/jevmory/releases/tag/v0.4.0
 [0.3.0]: https://github.com/romiluz13/jevmory/releases/tag/v0.3.0
 [0.2.0]: https://github.com/romiluz13/jevmory/releases/tag/v0.2.0

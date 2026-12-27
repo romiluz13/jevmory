@@ -29,7 +29,7 @@ class TestPackaging(unittest.TestCase):
         )
         project = data["project"]
         self.assertEqual(project["name"], "jevmory")
-        self.assertEqual(project["version"], "0.4.0")
+        self.assertEqual(project["version"], "0.4.1")
         self.assertEqual(
             project["scripts"]["jevmory"], "jevmory.cli:main"
         )

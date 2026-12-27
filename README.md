@@ -200,7 +200,7 @@ Design laws and domain model: [docs/DOMAIN.md](docs/DOMAIN.md).
 
 ## Status
 
-**Active.** 624 offline tests (the same `python -m unittest discover`
+**Active.** 687 offline tests (the same `python -m unittest discover`
 CI runs on 3.10–3.13) — no network, no API key, FakeJev including
 adversarial mode. Modules M0–M7 complete. v0.2: two-stage audit
 with deterministic memory matching, vintage receipts, and the `kev`
@@ -209,7 +209,8 @@ plugin (marketplace + hooks + MCP tools + command), an agent-agnostic MCP
 server for Codex/Cursor, and SessionStart recall injection; both plugin
 manifests pass `claude plugin validate --strict`. v0.4: "said" is the date a
 statement was made, not graded (`jevmory backfill` dates older facts), and
-MCP and SessionStart recall are read-only.
+MCP and SessionStart recall are read-only. v0.4.1: fixes to the MCP
+handshake, Codex capture, redaction, project separation and `--offline`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved, and
 [CHANGELOG.md](CHANGELOG.md) for history.
