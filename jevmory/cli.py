@@ -38,7 +38,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -814,83 +813,10 @@ def _install_codex(args) -> int:
     if not args.yes:
         print("(print-only: jevmory never patches agent config without --yes)")
         return 0
-    return _patch_codex_config()
-
-
-def _patch_codex_config() -> int:
-    """Surgical, line-based patch: set/insert notify, ensure hooks=true.
-
-    Refuses nothing a hand edit wouldn't fix; worst case the user
-    merges the printed snippet by hand (the default mode).
-    """
-
-    target = _codex_config_path()
-    notify = _codex_notify_line()
-    try:
-        lines = (
-            target.read_text(encoding="utf-8").splitlines()
-            if target.exists()
-            else []
-        )
-        # notify: TOML top-level keys must precede [sections] — both the
-        # search for an existing assignment AND the insertion point stay
-        # above the first section header. A `notify =` inside a [section]
-        # is somebody else's setting: never rewritten, never hijacked
-        # (T5); instead a fresh top-level notify is inserted.
-        first_section = next(
-            (i for i, l in enumerate(lines) if re.match(r"\s*\[", l)), None
-        )
-        top_level = first_section if first_section is not None else len(lines)
-        notify_at = next(
-            (
-                i
-                for i in range(top_level)
-                if re.match(r"\s*notify\s*=", lines[i])
-            ),
-            None,
-        )
-        if notify_at is not None:
-            lines[notify_at] = notify
-        else:
-            lines[top_level:top_level] = [notify, ""]
-
-        # [features] hooks = true
-        features_at = next(
-            (i for i, l in enumerate(lines) if re.match(r"\[features\]\s*$", l)),
-            None,
-        )
-        if features_at is None:
-            if lines and lines[-1].strip():
-                lines.append("")
-            lines.extend(["[features]", "hooks = true"])
-        else:
-            end = next(
-                (
-                    i
-                    for i in range(features_at + 1, len(lines))
-                    if re.match(r"\s*\[", lines[i])
-                ),
-                len(lines),
-            )
-            hooks_at = next(
-                (
-                    i
-                    for i in range(features_at + 1, end)
-                    if re.match(r"\s*hooks\s*=", lines[i])
-                ),
-                None,
-            )
-            if hooks_at is not None:
-                lines[hooks_at] = "hooks = true"
-            else:
-                lines[features_at + 1 : features_at + 1] = ["hooks = true"]
-
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    except OSError as exc:
-        return _fail(f"cannot patch {target}: {exc}; merge by hand")
-    print(f"patched: {target}")
-    return 0
+    return _fail(
+        f"jevmory does not edit {target}: a config this personal is yours to "
+        "change. Add the lines above by hand"
+    )
 
 
 # --- hook passthrough ----------------------------------------------------------

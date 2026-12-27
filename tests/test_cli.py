@@ -24,7 +24,6 @@ from unittest import mock
 
 from jevmory.cli import (
     _patch_claude_settings,
-    _patch_codex_config,
     main,
 )
 from jevmory.distill.writer import SENTINEL_CORE
@@ -835,73 +834,43 @@ class InstallPatchTest(unittest.TestCase):
             rc = _patch_claude_settings()
         self.assertEqual(rc, 1)
 
-    # --- codex ----------------------------------------------------------------
 
-    def test_patch_codex_config_from_scratch(self):
-        target = self.base / "config.toml"
-        with self.patched("_codex_config_path", target):
-            rc = _patch_codex_config()
-        self.assertEqual(rc, 0)
-        text = target.read_text(encoding="utf-8")
-        self.assertIn('notify = ["python3", "-m", "jevmory.hook", "turn-ended"]', text)
-        self.assertIn("[features]", text)
-        self.assertIn("hooks = true", text)
+class InstallCodexTest(unittest.TestCase):
+    """`install --agent codex`, in a temporary home folder."""
 
-    def test_patch_codex_config_inserts_notify_before_sections(self):
-        # TOML top-level keys must precede [sections]: notify is inserted
-        # before the first one, existing settings preserved.
-        target = self.base / "config.toml"
-        target.write_text(
-            "model = 'gpt-5'\n\n[features]\nstreaming = true\n",
-            encoding="utf-8",
-        )
-        with self.patched("_codex_config_path", target):
-            rc = _patch_codex_config()
-        self.assertEqual(rc, 0)
-        lines = target.read_text(encoding="utf-8").splitlines()
-        notify_at = next(i for i, l in enumerate(lines) if l.startswith("notify ="))
-        section_at = next(i for i, l in enumerate(lines) if l.startswith("[features]"))
-        self.assertLess(notify_at, section_at)
-        self.assertIn("model = 'gpt-5'", lines)
-        self.assertIn("hooks = true", lines)  # merged into existing [features]
-        self.assertIn("streaming = true", lines)
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = Path(self._tmp.name).resolve()
+        self.codex = self.home / ".codex"
+        self.codex.mkdir()
+        self.config = self.codex / "config.toml"
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CODEX_HOME", None)
 
-    def test_patch_codex_config_replaces_an_existing_notify(self):
-        target = self.base / "config.toml"
-        target.write_text(
-            'notify = ["something", "else"]\n\n[features]\n',
-            encoding="utf-8",
-        )
-        with self.patched("_codex_config_path", target):
-            rc = _patch_codex_config()
-        self.assertEqual(rc, 0)
-        text = target.read_text(encoding="utf-8")
-        self.assertIn("jevmory.hook", text)
-        self.assertNotIn("something", text)
+    def install(self, *flags):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = main(["install", "--agent", "codex", *flags])
+        return rc, out.getvalue(), err.getvalue()
 
-    def test_patch_codex_never_rewrites_a_section_scoped_notify(self):
-        # T5: a `notify =` inside a [section] is somebody else's setting —
-        # the patch must not hijack it. A fresh top-level notify is
-        # inserted instead (valid TOML); the section setting is untouched.
-        target = self.base / "config.toml"
-        target.write_text(
-            'model = "gpt-5"\n\n[notifications]\nnotify = ["slack", "hook"]\n',
-            encoding="utf-8",
-        )
-        with self.patched("_codex_config_path", target):
-            rc = _patch_codex_config()
-        self.assertEqual(rc, 0)
-        lines = target.read_text(encoding="utf-8").splitlines()
-        ours = next(
-            i for i, l in enumerate(lines) if l.startswith('notify = ["python3"')
-        )
-        theirs = next(i for i, l in enumerate(lines) if "slack" in l)
-        section = next(
-            i for i, l in enumerate(lines) if l.startswith("[notifications]")
-        )
-        self.assertLess(ours, section)  # ours is top-level: before any section
-        self.assertGreater(theirs, section)  # theirs stays inside its section
-        self.assertIn('notify = ["slack", "hook"]', lines)
+    def test_config_toml_is_never_changed(self):
+        for text in (
+            'notify = ["my-notifier", "--loud"]\n\n[features]\nx = true\n',
+            'notify = [\n  "my-notifier",\n  "--loud",\n]\n',
+            'model = "m"\n\n[tui]\nnotify = ["slack"]\n',
+            "this is not TOML [\n",
+        ):
+            with self.subTest(text):
+                self.config.write_text(text, encoding="utf-8")
+                self.install("--yes")
+                self.assertEqual(self.config.read_text(encoding="utf-8"), text)
+
+    def test_no_config_toml_is_created(self):
+        self.install("--yes")
+        self.assertFalse(self.config.exists())
 
 
 if __name__ == "__main__":
