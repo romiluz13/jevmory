@@ -180,7 +180,7 @@ local grading backend. v0.3: plug-and-play — a self-contained Claude Code
 plugin (marketplace + hooks + MCP tools + command), an agent-agnostic MCP
 server for Codex/Cursor, and SessionStart recall injection; both plugin
 manifests pass `claude plugin validate --strict`. v0.4: "said" is the date a
-statement was made, not imported (`jevmory backfill` dates older facts), and
+statement was made, not graded (`jevmory backfill` dates older facts), and
 MCP and SessionStart recall are read-only.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved, and
