@@ -10,19 +10,31 @@ import contextlib
 import io
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from jevmory.cli import main
 from jevmory.ingestion.eventlog import store_path
 from jevmory.mcp import tool_fact, tool_recall
+from jevmory.memory import facts
 from jevmory.memory.facts import bump_support
 from jevmory.memory.schema import column_exists, connect, migrate
 
 DEMO = Path(__file__).resolve().parent.parent / "demo" / "transcript.jsonl"
 SAID = "2026-09-18"
+
+
+class Today(datetime):
+    """A fixed clock: the stale badge and the year depend on today."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 12, 1, tzinfo=timezone.utc)
 
 
 class SaidDateTestCase(unittest.TestCase):
@@ -83,7 +95,8 @@ class ImportedTranscriptTest(SaidDateTestCase):
         self.assertEqual(self.said_dates(tool_fact({**args, "id": 1})), {SAID})
 
     def test_memory_file_shows_the_date_and_the_stale_badge(self):
-        self.import_demo()
+        with mock.patch("jevmory.cli.datetime", Today):
+            self.import_demo()
         md = self.memory_file()
         self.assertIn("said Sep 18 · stale", md)
 
@@ -108,6 +121,11 @@ class OlderStoreTest(SaidDateTestCase):
         self.assertEqual(self.said_dates(recalled), set())
         tool_recall({"project": str(self.project), "query": "npm"})
         self.assertFalse(column_exists(self.db(), "facts", "said_at"))
+
+    def test_upgrade_keeps_the_version_older_installs_accept(self):
+        self.import_demo()
+        self.make_store_old()
+        self.assertEqual(migrate(self.db()), 3)
 
     def test_processes_upgrading_together_all_succeed(self):
         self.import_demo()
@@ -169,19 +187,78 @@ class BackfillTest(SaidDateTestCase):
         self.assertEqual(self.said_dates(self.run_cli("recall")), {SAID})
         self.assertIn("0 facts got a said date", self.run_cli("backfill"))
 
-    def test_backfill_keeps_a_date_that_is_already_there(self):
+    def said_at(self, fact_id=1):
+        row = self.db().execute(
+            "SELECT said_at FROM facts WHERE id = ?", (fact_id,)
+        ).fetchone()
+        return row[0]
+
+    def support_from_an_older_install(self, ts):
+        """What the previous release writes: a new source event, no said_at."""
+        conn = self.db()
+        with conn:
+            conn.execute(
+                "INSERT INTO events (id, project, source, ts, text, created_at) "
+                "VALUES ('old', 'p', 'claude', ?, 'again', ?)",
+                (ts, ts),
+            )
+            conn.execute(
+                "UPDATE facts SET source_event_ids = "
+                "json_insert(source_event_ids, '$[#]', 'old') WHERE id = 1"
+            )
+
+    def test_backfill_catches_up_after_an_older_install_added_support(self):
+        self.run_cli("backfill")
+        self.support_from_an_older_install("2026-11-20T08:00:00Z")
+        self.assertIn("jevmory backfill --dry-run", self.run_cli("status"))
+        out = self.run_cli("backfill", "--dry-run")
+        self.assertIn("fact 1: said 2026-11-20 (now shows said 2026-09-18)", out)
+        self.assertEqual(self.said_at(), "2026-09-18T10:00:01Z")
+        self.run_cli("backfill")
+        self.assertEqual(self.said_at(), "2026-11-20T08:00:00Z")
+
+    def test_backfill_never_moves_a_date_back(self):
         self.run_cli("backfill")
         conn = self.db()
         with conn:
             conn.execute(
-                "UPDATE facts SET said_at = '2000-01-01T00:00:00Z' WHERE id = 1"
+                "UPDATE facts SET said_at = '2026-11-20T08:00:00Z' WHERE id = 1"
             )
         self.run_cli("backfill")
-        kept = conn.execute("SELECT said_at FROM facts WHERE id = 1").fetchone()
-        self.assertEqual(kept[0], "2000-01-01T00:00:00Z")
+        self.assertEqual(self.said_at(), "2026-11-20T08:00:00Z")
 
-    def test_status_says_when_there_is_something_to_backfill(self):
+    def test_dry_run_shows_the_date_recall_shows_today(self):
+        conn = self.db()
+        with conn:
+            conn.execute(
+                "UPDATE facts SET last_supported_at = '2026-11-20T08:00:00Z' "
+                "WHERE id = 1"
+            )
+        out = self.run_cli("backfill", "--dry-run")
+        self.assertIn("(now shows recorded 2026-11-20)", out)
+
+    def test_nothing_can_write_between_backfill_reading_and_writing(self):
+        other = sqlite3.connect(store_path(str(self.project)), timeout=0)
+        self.addCleanup(other.close)
+        seen = set()
+        latest_said = facts._latest_said
+
+        def probe(conn, event_ids):
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.rollback()
+                seen.add("writable")
+            except sqlite3.OperationalError:
+                seen.add("locked")
+            return latest_said(conn, event_ids)
+
+        with mock.patch.object(facts, "_latest_said", probe):
+            self.run_cli("backfill")
+        self.assertEqual(seen, {"locked"})
+
+    def test_status_reports_something_to_backfill_without_writing_it(self):
         self.assertIn("jevmory backfill --dry-run", self.run_cli("status"))
+        self.assertIsNone(self.said_at())
         self.run_cli("backfill")
         self.assertNotIn("backfill", self.run_cli("status"))
 

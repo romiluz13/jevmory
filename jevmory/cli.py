@@ -556,8 +556,8 @@ def _cmd_status(args, stdin_text: str | None) -> int:
     undated = backfill_said_at(conn, project=slug, dry_run=True)
     if undated:
         print(
-            f"said dates:   {len(undated)} facts can be dated — "
-            "jevmory backfill --dry-run"
+            f"said dates:   {len(undated)} facts have a missing or older "
+            "said date — jevmory backfill --dry-run"
         )
 
     row = conn.execute(
@@ -664,9 +664,10 @@ def _cmd_backfill(args, stdin_text: str | None) -> int:
     )
     for fact, stamp in changes:
         claim = " ".join(fact.claim.split())
+        label, shown = fact.dated()
         print(
             f"  fact {fact.id}: said {stamp[:10]} "
-            f"(recorded {fact.created_at[:10]})  {claim[:60]}"
+            f"(now shows {label} {shown[:10]})  {claim[:60]}"
         )
     if args.dry_run:
         print(
@@ -1007,7 +1008,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(
         "backfill",
-        help="date older facts from their source events (adds said_at only)",
+        help="set said dates from source events (writes said_at only)",
     )
     p.add_argument(
         "--dry-run", action="store_true", help="show the dates; write nothing"

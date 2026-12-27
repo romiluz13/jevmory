@@ -541,10 +541,12 @@ def bump_ask(
 def backfill_said_at(
     conn: sqlite3.Connection, *, project: str, dry_run: bool = False
 ) -> list[tuple[Fact, str]]:
-    """Fill ``said_at`` where it is NULL, from each fact's source events.
+    """Set ``said_at`` from each fact's source events: fill it where it is
+    NULL, and move it forward where an older install added newer support
+    without knowing the column. It never moves a date back.
 
-    Returns (fact, date) for the facts that could be dated. Writes only
-    ``said_at``; a dry run writes nothing and works on a read-only store.
+    Returns (fact, new date). Writes only ``said_at``; a dry run writes
+    nothing and works on a read-only store.
     """
     with conn:
         if not dry_run:
@@ -557,13 +559,13 @@ def backfill_said_at(
         ).fetchall()
         changes = []
         for fact in map(_row_to_fact, rows):
-            if fact.said_at is None:
-                stamp = _latest_said(conn, fact.source_event_ids)
-                if stamp:
-                    changes.append((fact, stamp))
+            stamp = _latest_said(conn, fact.source_event_ids)
+            # one UTC format, so string order is time order
+            if stamp and (fact.said_at is None or stamp > fact.said_at):
+                changes.append((fact, stamp))
         if not dry_run:
             conn.executemany(
-                "UPDATE facts SET said_at = ? WHERE id = ? AND said_at IS NULL",
+                "UPDATE facts SET said_at = ? WHERE id = ?",
                 [(stamp, fact.id) for fact, stamp in changes],
             )
     return changes

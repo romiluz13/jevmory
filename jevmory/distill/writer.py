@@ -200,7 +200,7 @@ def _seen_phrase(fact: Fact, sessions: int | None) -> str:
 def _vintage_phrase(fact: Fact, now_dt: datetime | None) -> str:
     """Said-then vs verified-now (schema v3 vintage markers).
 
-    ``said`` is when the claim was last said in a transcript; a fact
+    ``said`` is the time of the claim's newest source event; a fact
     with no known source time is "recorded" on the date the store last
     saw support for it (``Fact.dated``). The audit
     trail renders old verification timestamps as legacy audit marks,
