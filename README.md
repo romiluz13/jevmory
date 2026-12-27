@@ -56,10 +56,11 @@ that evidence, verdict by verdict.
 
 ## Quickstart
 
-Requires Python ≥3.10 and nothing else — stdlib only, no pip deps.
+Requires Python ≥3.10. jevmory itself needs no other package, but the
+`jevmory` command has to be installed: by the Claude Code plugin, or by you.
 
-**Plug-and-play with Claude Code** (no pip install — the plugin is
-self-contained; the repo is both marketplace and plugin):
+**Claude Code plugin** (self-contained; the repo is both marketplace and
+plugin):
 
 ```sh
 /plugin marketplace add romiluz13/jevmory
@@ -71,26 +72,40 @@ locally, a SessionStart hook that injects this project's top remembered
 facts into context (fresh sessions, resumes, and post-compaction restarts
 alike), the three read-only MCP memory tools, the `/jevmory:memory`
 command, and a `jevmory` CLI on the Bash tool PATH — all vendored from
-the plugin's own copy of the package. Remove it with
+the plugin's own copy of the package. Recall and the MCP tools have nothing
+to show until you enable grading (below). Remove the plugin with
 `/plugin uninstall jevmory`.
 
-**Any MCP agent** (Codex CLI, Cursor, …) — add the stdio memory server:
+**The command, for any other agent.** jevmory is not on PyPI; install it from
+GitHub with either tool:
 
 ```sh
-jevmory mcp        # or: python3 -m jevmory.mcp
+uv tool install git+https://github.com/romiluz13/jevmory
+pipx install git+https://github.com/romiluz13/jevmory
 ```
 
-Point your agent at it as a stdio MCP server
-(`command: python3`, `args: ["-m", "jevmory.mcp"]`). Three read-only,
-fully local tools; no API key, no egress — grading stays in the CLI
-where the opt-in gate lives.
+From a clone, run `uv tool install .` or `pipx install .` in it instead. To try
+it without installing, run `python3 -m jevmory` inside the clone.
 
-**From source:**
+**Codex CLI**:
 
 ```sh
-git clone https://github.com/romiluz13/jevmory && cd jevmory
+codex mcp add jevmory -- jevmory mcp      # the memory tools
+jevmory install --agent codex --yes       # the Stop hook, in ~/.codex/hooks.json
+```
 
-# in your project:
+Then run `/hooks` in Codex and trust the hook; Codex skips it until you do. The
+hook follows [Codex's documented input](https://learn.chatgpt.com/docs/hooks) and
+is tested with it, not yet inside a real Codex session. If `jevmory status`
+shows no ingest, use `jevmory ingest --scan`.
+
+**Any other MCP agent** (Cursor, …) — add a stdio server with
+`command: jevmory`, `args: ["mcp"]`. Three read-only, fully local tools; no
+API key, no egress — grading stays in the CLI where the opt-in gate lives.
+
+**Then, in your project:**
+
+```sh
 jevmory init                     # setup; the store appears on first ingest
 jevmory install --agent claude   # prints the SessionEnd hook; --yes adds it (not needed with the plugin)
 jevmory install --agent codex    # prints the Stop hook; --yes adds it to ~/.codex/hooks.json
