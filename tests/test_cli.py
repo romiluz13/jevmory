@@ -30,6 +30,8 @@ from jevmory.cli import (
 )
 from jevmory.distill.writer import SENTINEL_CORE
 from jevmory.ingestion.eventlog import project_slug, store_path
+from jevmory.judgment.client import Usage
+from jevmory.judgment.fake import FakeJev
 from jevmory.memory.facts import add_fact, add_link, mark_ask
 from jevmory.memory.schema import connect, migrate
 
@@ -421,6 +423,14 @@ class CliTest(unittest.TestCase):
              "--project", str(self.project)]
         )
 
+    def grade(self, *flags):
+        """`jevmory distill` with a stand-in for the live client. Its bill
+        differs from FakeJev's own, which marks a simulated run."""
+        client = FakeJev(usage=Usage(input_tokens=701, output_tokens=53))
+        self.run_cli(["init", "--enable-grading", "--project", str(self.project)])
+        with mock.patch("jevmory.cli._live_client", return_value=(client, "")):
+            return self.run_cli(["distill", *flags, "--project", str(self.project)])
+
     def test_distill_missing_project_fails_before_opening_store(self):
         missing = self.home / "missing"
         for flags in (["--offline"], []):
@@ -433,13 +443,10 @@ class CliTest(unittest.TestCase):
                 self.assertFalse(missing.exists())
                 self.assertFalse(store_path(missing).exists())
 
-    def test_distill_offline_runs_the_whole_pipeline(self):
+    def test_distill_runs_the_whole_pipeline(self):
         self._ingested()
-        rc, out, err = self.run_cli(
-            ["distill", "--offline", "--project", str(self.project)]
-        )
+        rc, out, err = self.grade()
         self.assertEqual(rc, 0)
-        self.assertIn("offline: simulated grading", out)
         self.assertIn("events:       1 graded", out)
         self.assertIn("candidates:   1 groups", out)
         self.assertIn("facts:        1 added", out)
@@ -448,12 +455,10 @@ class CliTest(unittest.TestCase):
         self.assertTrue(artifact.exists())
         self.assertIn(SENTINEL_CORE, artifact.read_text(encoding="utf-8"))
 
-    def test_distill_offline_is_idempotent_and_reports_empty_queue(self):
+    def test_distill_is_idempotent_and_reports_empty_queue(self):
         self._ingested()
-        self.run_cli(["distill", "--offline", "--project", str(self.project)])
-        rc, out, err = self.run_cli(
-            ["distill", "--offline", "--project", str(self.project)]
-        )
+        self.grade()
+        rc, out, err = self.grade()
         self.assertEqual(rc, 0)
         self.assertIn("nothing to grade", out)
         self.assertEqual(self.facts_with_status("active"), [1])  # no duplicates
@@ -481,17 +486,13 @@ class CliTest(unittest.TestCase):
         self._ingested()
         artifact = self.project / "jevmory.md"
         artifact.write_text("# my personal notes, not jevmory's\n", encoding="utf-8")
-        rc, out, err = self.run_cli(
-            ["distill", "--offline", "--project", str(self.project)]
-        )
+        rc, out, err = self.grade()
         self.assertEqual(rc, 1)
         self.assertIn("sentinel", err)
         self.assertIn("pass --force", err)
         self.assertIn("# my personal notes", artifact.read_text(encoding="utf-8"))
         # --force is the explicit overwrite
-        rc, out, err = self.run_cli(
-            ["distill", "--offline", "--force", "--project", str(self.project)]
-        )
+        rc, out, err = self.grade("--force")
         self.assertEqual(rc, 0)
         self.assertIn(SENTINEL_CORE, artifact.read_text(encoding="utf-8"))
 
@@ -568,7 +569,7 @@ class CliTest(unittest.TestCase):
 
     def test_status_reports_store_runs_and_asks(self):
         self._ingested()
-        self.run_cli(["distill", "--offline", "--project", str(self.project)])
+        self.grade()
         ask_id = self._make_ask()
         rc, out, err = self.run_cli(["status", "--project", str(self.project)])
         self.assertEqual(rc, 0)
@@ -577,7 +578,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("last run:     distill", out)
         self.assertIn(f"open ask:     #{ask_id}", out)
         self.assertIn("jevmory.md:     ", out)
-        self.assertIn("grading:      off", out)
+        self.assertIn("grading:      enabled", out)
         self.assertIn("privacy:", out)
 
     def test_status_surfaces_hook_ingest_and_errors(self):
@@ -634,7 +635,7 @@ class CliTest(unittest.TestCase):
 
     def test_audit_offline_prints_the_terminal_report(self):
         self._ingested()
-        self.run_cli(["distill", "--offline", "--project", str(self.project)])
+        self.grade()
         memory = self._memory_file()
         rc, out, err = self.run_cli(
             ["audit", str(memory), "--offline", "--project", str(self.project)]
@@ -645,7 +646,7 @@ class CliTest(unittest.TestCase):
 
     def test_audit_offline_json_is_machine_readable(self):
         self._ingested()
-        self.run_cli(["distill", "--offline", "--project", str(self.project)])
+        self.grade()
         memory = self._memory_file()
         rc, out, err = self.run_cli(
             ["audit", str(memory), "--offline", "--json",
@@ -661,7 +662,7 @@ class CliTest(unittest.TestCase):
 
     def test_audit_offline_md_renders_a_table(self):
         self._ingested()
-        self.run_cli(["distill", "--offline", "--project", str(self.project)])
+        self.grade()
         memory = self._memory_file()
         rc, out, err = self.run_cli(
             ["audit", str(memory), "--offline", "--md",

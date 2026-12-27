@@ -58,7 +58,21 @@ matters for your project, stay in local mode.
 
 ## Fully local mode
 
-`--offline` / no key / no opt-in — events queue, nothing leaves. No
-marker → candidates queue; `jevmory status` says so. The recall hook and
-the MCP server are read-only and local by construction: they cannot
-grade or egress anything.
+Do not opt in. Statements are stored and wait; `jevmory status` counts
+them. Nothing is graded, so there are no facts yet: recall, the MCP tools
+and `jevmory.md` stay empty. To have facts without sending anything out,
+opt in and grade on your own machine with `--backend kev`.
+
+`--offline` is not a way to grade. It previews `distill` or `audit` with
+made-up grades on a copy of the store in memory, marks its output
+`SIMULATED`, and saves nothing.
+
+Up to 0.4.0, `distill --offline` saved its made-up facts as real ones.
+0.4.1 recognizes those runs the first time it opens the store for writing
+(`jevmory status`, or a session hook): it retires their facts, takes back
+the support they added to other facts, and queues the statements for real
+grading. Nothing is deleted. A `jevmory.md` written from them stays as it
+is until the next `jevmory distill`; delete it if you do not plan one.
+
+The recall hook and the MCP server are read-only: they cannot grade, and
+they make no network calls.

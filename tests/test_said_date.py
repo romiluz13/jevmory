@@ -20,6 +20,8 @@ from unittest import mock
 
 from jevmory.cli import main
 from jevmory.ingestion.eventlog import store_path
+from jevmory.judgment.client import Usage
+from jevmory.judgment.fake import FakeJev
 from jevmory.mcp import tool_fact, tool_recall
 from jevmory.memory import facts
 from jevmory.memory.facts import bump_support
@@ -60,9 +62,17 @@ class SaidDateTestCase(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         return out.getvalue()
 
+    def grade(self):
+        """`jevmory distill` with a stand-in for the live client. Its bill
+        differs from FakeJev's own, which marks a simulated run."""
+        client = FakeJev(usage=Usage(input_tokens=701, output_tokens=53))
+        self.run_cli("init", "--enable-grading")
+        with mock.patch("jevmory.cli._live_client", return_value=(client, "")):
+            self.run_cli("distill")
+
     def import_demo(self):
         self.run_cli("ingest", "--transcript", str(DEMO))
-        self.run_cli("distill", "--offline")
+        self.grade()
 
     def memory_file(self):
         return (self.project / "jevmory.md").read_text(encoding="utf-8")

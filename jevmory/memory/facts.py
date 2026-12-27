@@ -430,9 +430,10 @@ def _set_status(
             "UPDATE facts SET status = ?, updated_at = ? WHERE id = ?",
             (status, timestamp, fact.id),
         )
-        if status != STATUS_ACTIVE:
+        if status != STATUS_ACTIVE and fact.status in (STATUS_ACTIVE, STATUS_ASK):
             # FTS maintenance: non-active facts leave the similarity index
-            # (row kept for provenance; PLAN "FTS maintenance").
+            # (row kept for provenance; PLAN "FTS maintenance"). One that
+            # already left must not be deleted twice: that corrupts it.
             _remove_from_fts(conn, fact)
     updated = get_fact(conn, fact.id)
     assert updated is not None

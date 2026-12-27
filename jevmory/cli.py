@@ -23,9 +23,9 @@ Privacy by architecture (PLAN #4) is enforced here, at the boundary:
   ``http://127.0.0.1:8009``) — no key, no external egress; the marker
   is still required, and receipts are experimental (see
   ``jevmory/judgment/client.py``);
-- ``--offline`` swaps in FakeJev (simulated, decisive) so the whole
-  pipeline runs with zero network and no marker: the opt-in gate
-  guards API egress, not local computation.
+- ``--offline`` previews the pipeline with FakeJev's made-up grades, no
+  network and no marker: the opt-in gate guards API egress, not local
+  computation. It works on a copy in memory and saves nothing.
 
 Exit codes: 0 success (including "nothing to do"), 1 clean failure
 (bad args print usage via argparse and exit 2). The hook entry point
@@ -40,7 +40,9 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -89,6 +91,7 @@ from jevmory.judgment.errors import JevError
 from jevmory.judgment.fake import MODE_NORMAL, FakeJev
 from jevmory.mcp import serve as mcp_serve
 from jevmory.memory.facts import ask_facts, backfill_said_at
+from jevmory.memory.simulated import withdraw_simulated, withdrawn_count
 from jevmory.memory.schema import (
     SchemaVersionError,
     connect,
@@ -113,11 +116,11 @@ HOOK_SESSION_KEYS = ("session_id", "session", "sessionId")
 _ENABLE_GRADING_HINT = (
     "grading is off for this project — events queue locally forever.\n"
     "  enable:  jevmory init --enable-grading\n"
-    "  stay local (no API ever):  jevmory distill --offline"
+    "  then grade with TypeSafe, or on this machine with --backend kev"
 )
 _KEY_HINT = (
-    "$TYPESAFE_API_KEY is not set — grading needs it, or use --offline,\n"
-    "  or --backend kev (a local wire-compatible server, no key needed)"
+    "$TYPESAFE_API_KEY is not set — grading needs it, or use\n"
+    "  --backend kev (a local wire-compatible server, no key needed)"
 )
 
 _BACKENDS = ("typesafe", "kev")
@@ -169,13 +172,31 @@ def _open_store(project_dir: str):
     path = store_path(project_dir)
     conn = connect(path)
     migrate(conn)
+    withdraw_simulated(conn)
     return conn
 
 
-def _offline_client() -> FakeJev:
-    # Normal mode: decisive answers, so the offline pipeline produces a
-    # real jevmory.md and a real report (the demo of shapes, not of doubt).
-    return FakeJev(mode=MODE_NORMAL)
+_OFFLINE_BANNER = (
+    "SIMULATED: every grade below is made up by a stand-in (FakeJev). "
+    "Nothing leaves this machine, and nothing is saved."
+)
+
+
+def _open_offline(project_dir: str):
+    """The stand-in client and a throwaway copy of the store for it to
+    write in, so that no made-up grade can pass for a real one."""
+    conn = sqlite3.connect(":memory:")
+    path = store_path(project_dir)
+    if path.exists():
+        source = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            source.backup(conn)
+        finally:
+            source.close()
+    migrate(conn)
+    withdraw_simulated(conn)
+    # Normal mode: decisive answers (the demo of shapes, not of doubt).
+    return FakeJev(mode=MODE_NORMAL), conn
 
 
 def _parse_transcript(path: str, agent: str | None):
@@ -312,7 +333,7 @@ def _ingest_scan(args) -> int:
         f"transcripts: {len(found)}   inserted: {total_inserted}   "
         f"duplicates: {total_ignored}"
     )
-    print("next: jevmory distill --offline   (local simulation, no API)")
+    print("next: jevmory status   (statements wait here until you enable grading)")
     return 0
 
 
@@ -385,12 +406,12 @@ def _cmd_distill(args, stdin_text: str | None) -> int:
     if not Path(project).is_dir():
         return _fail(f"project dir {project} does not exist")
     slug = project_slug(project)
-    conn = _open_store(project)
 
     if args.offline:
-        client = _offline_client()
-        print("offline: simulated grading (FakeJev) — nothing leaves this machine")
+        client, conn = _open_offline(project)
+        print(_OFFLINE_BANNER)
     else:
+        conn = _open_store(project)
         try:
             backend = _backend_choice(getattr(args, "backend", None))
         except ValueError as exc:
@@ -421,22 +442,23 @@ def _cmd_distill(args, stdin_text: str | None) -> int:
         )
 
     artifact = Path(project) / "jevmory.md"
-    try:
-        write_jevmory(
-            artifact,
-            render_jevmory(
-                report.facts,
-                report.ask_pairs,
-                now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                sessions_by_fact=dict(report.sessions_by_fact),
-            ),
-            force=args.force,
-        )
-    except SentinelError:
-        return _fail(
-            f"{artifact} exists without a jevmory sentinel; pass --force to "
-            "overwrite it"
-        )
+    if not args.offline:
+        try:
+            write_jevmory(
+                artifact,
+                render_jevmory(
+                    report.facts,
+                    report.ask_pairs,
+                    now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    sessions_by_fact=dict(report.sessions_by_fact),
+                ),
+                force=args.force,
+            )
+        except SentinelError:
+            return _fail(
+                f"{artifact} exists without a jevmory sentinel; pass --force to "
+                "overwrite it"
+            )
 
     if report.run_id is None:
         print("nothing to grade: no pending events and no open asks")
@@ -450,7 +472,13 @@ def _cmd_distill(args, stdin_text: str | None) -> int:
         print(f"asks:         {list(report.asks)} — resolve with jevmory resolve <id>")
     if report.near_misses:
         print(f"near-misses:  {report.near_misses} (durability 0.5–gate; surfaced, never silent)")
-    print(f"api:          {report.api_calls} calls, {report.usage_tokens} tokens (simulated)" if args.offline else f"api:          {report.api_calls} calls, {report.usage_tokens} tokens")
+    if args.offline:
+        print(
+            "SIMULATED: nothing was saved. No fact, no receipt and no "
+            "jevmory.md; the statements still wait for real grading"
+        )
+        return 0
+    print(f"api:          {report.api_calls} calls, {report.usage_tokens} tokens")
     print(f"jevmory.md:     {artifact}")
     return 0
 
@@ -470,8 +498,8 @@ def _cmd_audit(args, stdin_text: str | None) -> int:
     text = memory_path.read_text(encoding="utf-8")
 
     if args.offline:
-        client = _offline_client()
-        print("offline: simulated grading (FakeJev) — nothing leaves this machine")
+        client, conn = _open_offline(project)
+        print(_OFFLINE_BANNER)
     else:
         if not optin_path(project).exists():
             return _fail(_ENABLE_GRADING_HINT)
@@ -488,7 +516,7 @@ def _cmd_audit(args, stdin_text: str | None) -> int:
                 "(no key; experimental receipts)"
             )
 
-    conn = _open_store(project)
+        conn = _open_store(project)
     try:
         report = run_audit(
             text,
@@ -500,6 +528,8 @@ def _cmd_audit(args, stdin_text: str | None) -> int:
         )
     except JevError as exc:
         return _fail(f"audit failed: {exc}")
+    if args.offline:
+        report = replace(report, run_id=None, simulated=True)
 
     for verdict in report.lines:
         if not verdict.anchored and len(verdict.line.text) > AUDIT_LINE_MAX_CHARS:
@@ -515,10 +545,11 @@ def _cmd_audit(args, stdin_text: str | None) -> int:
         print(render_md(report))
     else:
         print(render_terminal(report))
-        print(
-            "receipts: every number above is reproducible from the judgments "
-            "table (--json for the full trail)"
-        )
+        if not args.offline:
+            print(
+                "receipts: every number above is reproducible from the "
+                "judgments table (--json for the full trail)"
+            )
     return 0
 
 
@@ -561,7 +592,7 @@ def _cmd_status(args, stdin_text: str | None) -> int:
         print("first step:   jevmory ingest --scan")
         if not marker.exists():
             print("grading:      " + _ENABLE_GRADING_HINT.splitlines()[0])
-            print("              jevmory init --enable-grading   jevmory distill --offline")
+            print("              jevmory init --enable-grading")
         return 0
 
     conn = _open_store(project)
@@ -575,6 +606,17 @@ def _cmd_status(args, stdin_text: str | None) -> int:
         (slug,),
     ):
         print(f"facts:        {count:3} {status}")
+
+    withdrawn = withdrawn_count(conn, slug)
+    if withdrawn:
+        print(
+            f"simulated:    {withdrawn} facts graded by `distill --offline` "
+            "before 0.4.1 were\n"
+            "              made up: retired, and their statements queued for "
+            "real grading.\n"
+            "              A jevmory.md written then lists them until the next "
+            "distill"
+        )
 
     undated = backfill_said_at(conn, project=slug, dry_run=True)
     if undated:
@@ -611,7 +653,7 @@ def _cmd_status(args, stdin_text: str | None) -> int:
         print("grading:      enabled (opt-in marker present)")
     else:
         print("grading:      off — events queue locally forever, by design")
-        print("              jevmory init --enable-grading   jevmory distill --offline")
+        print("              jevmory init --enable-grading")
 
     if artifact.exists():
         healthy = SENTINEL_CORE in artifact.read_text(encoding="utf-8")
@@ -945,7 +987,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--offline",
         action="store_true",
-        help="simulated grading (FakeJev): no API, no marker needed",
+        help="preview with made-up grades (FakeJev): no API, no marker, "
+        "nothing saved",
     )
     p.add_argument(
         "--backend",
@@ -967,7 +1010,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--offline",
         action="store_true",
-        help="simulated grading (FakeJev): no API, no marker needed",
+        help="preview with made-up grades (FakeJev): no API, no marker, "
+        "nothing saved",
     )
     p.add_argument(
         "--backend",

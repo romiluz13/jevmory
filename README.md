@@ -90,19 +90,20 @@ jevmory init                     # setup; the store appears on first ingest
 jevmory install --agent claude   # prints the SessionEnd hook; --yes adds it (not needed with the plugin)
 jevmory install --agent codex    # prints the Stop hook; --yes adds it to ~/.codex/hooks.json
 
-# stay fully local (nothing ever leaves):
-jevmory ingest --scan            # finds this project's transcripts and ingests
-jevmory status                   # queued candidates, last ingest, errors
-jevmory recall                   # the top facts, as the hook injects them
-jevmory backfill --dry-run       # upgrading? preview said dates for older facts
+# local, always:
+jevmory ingest --scan            # finds this project's transcripts and stores them
+jevmory status                   # queued statements, last ingest, errors
+jevmory distill --offline        # preview with made-up grades; saves nothing
 
-# or opt in to grading (needs $TYPESAFE_API_KEY):
+# statements become facts only by grading: opt in (needs $TYPESAFE_API_KEY)
 jevmory init --enable-grading    # per-project opt-in marker
-jevmory distill                  # grade queued candidates
+jevmory distill                  # grade queued statements, write jevmory.md
+jevmory recall                   # the top facts, as the hook injects them
 jevmory audit MEMORY.md          # receipts for every memory line
 jevmory resolve <id>             # answer a contradiction question
+jevmory backfill --dry-run       # upgrading? preview said dates for older facts
 
-# closed network? run grading against a local server (no key):
+# closed network? opt in, then grade against a local server (no key):
 jevmory audit MEMORY.md --backend kev   # jaredpalmer/kev on localhost
 ```
 
@@ -164,7 +165,8 @@ Design laws and domain model: [docs/DOMAIN.md](docs/DOMAIN.md).
 
 - **Fully local mode** — just never run `init --enable-grading`.
   Everything else (ingest, status, scan, recall, MCP) is local by
-  architecture. No marker → candidates queue; `jevmory status` says so.
+  architecture. Statements then wait ungraded, so there are no facts to
+  recall yet; `jevmory status` says so.
 - **What leaves, and what never does** — the exact egress surface, the
   redaction list, and the honest caveat about verbatim quotes:
   [docs/PRIVACY.md](docs/PRIVACY.md).

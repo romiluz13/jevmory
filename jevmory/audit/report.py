@@ -50,6 +50,7 @@ class AuditReport:
     evidence_facts: int = 0
     evidence_statements: int = 0
     counts: dict[str, int] = field(default_factory=dict)
+    simulated: bool = False  # made-up grades (`--offline`)
 
     def problem_lines(self) -> tuple[LineVerdict, ...]:
         """Non-keep lines in file order — the terminal table's rows."""
@@ -86,6 +87,8 @@ class AuditReport:
                 f"; {matched} matched stored statements (no api call); "
                 "current correctness not checked"
             )
+        if self.simulated:
+            summary = f"SIMULATED, not a judgment of your memory: {summary}"
         return summary
 
 
