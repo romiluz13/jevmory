@@ -21,9 +21,9 @@ Layout (PLAN "jevmory.md output format"):
   one session observes a claim across several turns; review S6), the
   vintage marker (v3): "said <Mon DD>" (the source event's date, with
   the year when it is not this year; "recorded <Mon DD>" when the store
-  does not know it) plus "verified <Mon DD>" when
-  stage 1 of the audit confirmed it verbatim, or "unverified" when it
-  never has been — never a guessed date, never silence — and a purely
+  does not know it) plus "legacy audit mark <Mon DD>"
+  for an old verification timestamp, or "unverified" when there is
+  none — never a guessed date, never silence — and a purely
   visual ``stale`` badge past ``STALENESS_BADGE_DAYS`` (no decay, ever);
 - open asks as "Questions for you" with the resolve command.
 

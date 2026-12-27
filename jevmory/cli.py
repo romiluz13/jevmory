@@ -654,8 +654,8 @@ def _cmd_backfill(args, stdin_text: str | None) -> int:
             conn = connect_readonly(path)
         except SchemaVersionError:
             return _fail(
-                "store is from a different jevmory version; any "
-                "`jevmory ingest` upgrades an older one"
+                "store is from a different jevmory version; "
+                "`jevmory status --project DIR` upgrades an older one"
             )
     else:
         conn = _open_store(project)

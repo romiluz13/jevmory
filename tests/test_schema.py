@@ -291,6 +291,24 @@ class LegacyV2StoreTest(unittest.TestCase):
                 main([command.group(1), "--project", str(project)])
             connect_readonly(self.db).close()
 
+    def test_the_command_named_by_a_refused_dry_run_upgrades_the_store(self):
+        home = Path(self._tmp.name) / "home"
+        project = Path(self._tmp.name) / "project"
+        project.mkdir()
+        with mock.patch.dict(os.environ, {"JEVMORY_HOME": str(home)}):
+            self.db = store_path(os.path.realpath(project))
+            self.db.parent.mkdir(parents=True)
+            self._make_v2_store()
+            refused = io.StringIO()
+            with contextlib.redirect_stderr(refused):
+                main(["backfill", "--dry-run", "--project", str(project)])
+            command = re.search(r"`jevmory (\w+)", refused.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+                io.StringIO()
+            ):
+                main([command.group(1), "--project", str(project)])
+            connect_readonly(self.db).close()
+
 
 class FutureStoreTest(unittest.TestCase):
     def test_newer_version_refused(self):

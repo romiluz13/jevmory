@@ -171,7 +171,7 @@ Design laws and domain model: [docs/DOMAIN.md](docs/DOMAIN.md).
 
 ## Status
 
-**Active.** 623 offline tests (the same `python -m unittest discover`
+**Active.** 624 offline tests (the same `python -m unittest discover`
 CI runs on 3.10–3.13) — no network, no API key, FakeJev including
 adversarial mode. Modules M0–M7 complete; pipeline live-verified against
 the real Jev API (probe, capped distill, audit). v0.2: two-stage audit
