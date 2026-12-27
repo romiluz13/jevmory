@@ -3,7 +3,9 @@ description: Show what jevmory remembers about this project, and audit the memor
 ---
 
 Report this project's jevmory memory. The `jevmory` command is on PATH
-(the plugin's `bin/`), and it never touches the network.
+(the plugin's `bin/`). `jevmory status` stays on this machine.
+`jevmory audit` does not: where the user has enabled grading and set a key,
+it sends the memory file's lines and stored evidence, redacted, to TypeSafe.
 
 1. Run `jevmory status` and summarize for the user: events ingested,
    facts by status, open asks, last grading run.
