@@ -167,7 +167,7 @@ def connect_readonly(db_path: str | os.PathLike[str]) -> sqlite3.Connection:
         if current_version(conn) != SCHEMA_VERSION:
             raise SchemaVersionError(
                 "store schema is incompatible with recall; "
-                "run `jevmory init --project DIR` with a compatible CLI "
+                "run `jevmory status --project DIR` with a compatible CLI "
                 "to migrate it explicitly"
             )
     except Exception:

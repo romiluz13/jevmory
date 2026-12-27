@@ -148,7 +148,7 @@ ordered by significance and durability confidence, sentinel-guarded against
 silent overwrites.
 
 MCP and SessionStart recall open the database read-only and never migrate
-its schema. Upgrade an older store explicitly with `jevmory init --project
+its schema. Upgrade an older store explicitly with `jevmory status --project
 /path/to/project` using a compatible CLI. SQLite may manage WAL sidecars;
 read-only refers to database data and schema. An unavailable or incompatible
 store produces no SessionStart facts; MCP returns migration guidance.
@@ -171,7 +171,7 @@ Design laws and domain model: [docs/DOMAIN.md](docs/DOMAIN.md).
 
 ## Status
 
-**Active.** 606 offline tests (the same `python -m unittest discover`
+**Active.** 623 offline tests (the same `python -m unittest discover`
 CI runs on 3.10–3.13) — no network, no API key, FakeJev including
 adversarial mode. Modules M0–M7 complete; pipeline live-verified against
 the real Jev API (probe, capped distill, audit). v0.2: two-stage audit
@@ -179,7 +179,9 @@ with deterministic memory matching, vintage receipts, and the `kev`
 local grading backend. v0.3: plug-and-play — a self-contained Claude Code
 plugin (marketplace + hooks + MCP tools + command), an agent-agnostic MCP
 server for Codex/Cursor, and SessionStart recall injection; both plugin
-manifests pass `claude plugin validate --strict`.
+manifests pass `claude plugin validate --strict`. v0.4: "said" is the date a
+statement was made, not imported (`jevmory backfill` dates older facts), and
+MCP and SessionStart recall are read-only.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved, and
 [CHANGELOG.md](CHANGELOG.md) for history.

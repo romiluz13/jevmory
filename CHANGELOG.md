@@ -4,12 +4,15 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-27
+
 - Restrict automatic deduplication and audit anchors to normalized whole-claim equality. Negations and changed conditions require semantic comparison.
 - Rename the deterministic audit keyword from `VERIFIED` to `MATCHED`; matching stored memory no longer refreshes `verified_at`. Old timestamps display as legacy audit marks, and recalled confidence is labeled durability confidence.
 - Validate returned Choice options and Score levels against the caller's criteria in both the real and fake judgment clients.
 - `said` is now the date the statement was said in the transcript, not the date it was imported (#1). The store gains one nullable column, `facts.said_at`; the schema version stays 3, so older installs keep working. A fact whose date is unknown reads `recorded <date>`. `jevmory.md` adds the year for other years, and `distill` now shows the stale badge.
 - Add `jevmory backfill [--dry-run]` to date existing facts from their source events. It writes only `said_at`: it fills empty ones and, where an older install sharing the store added newer support, moves the date forward, never back. `jevmory status` says when there is something to backfill.
 - Open MCP and SessionStart recall connections read-only. Incompatible schemas require an explicit compatible CLI migration; recall never upgrades them. Normal WAL reads still see committed changes.
+- The upgrade command named by the README and by the incompatible-store error is now `jevmory status`, which does upgrade an older store; `jevmory init`, named before, never opened it.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to
@@ -138,5 +141,7 @@ where every fact is a verbatim quote graded by calibrated confidence.
   enforced by a packaging test that AST-scans the package.
 - No LLM generation anywhere: Jev judges; code selects and composes.
 
+[0.4.0]: https://github.com/romiluz13/jevmory/releases/tag/v0.4.0
+[0.3.0]: https://github.com/romiluz13/jevmory/releases/tag/v0.3.0
 [0.2.0]: https://github.com/romiluz13/jevmory/releases/tag/v0.2.0
 [0.1.0]: https://github.com/romiluz13/jevmory/releases/tag/v0.1.0

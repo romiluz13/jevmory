@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import os
+import re
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from jevmory.cli import main
+from jevmory.ingestion.eventlog import store_path
 from jevmory.memory.schema import (
     SCHEMA_VERSION,
     SchemaVersionError,
@@ -267,6 +274,22 @@ class LegacyV2StoreTest(unittest.TestCase):
         conn.commit()
         version = migrate(conn)
         self.assertEqual(version, SCHEMA_VERSION)
+
+
+    def test_the_command_named_to_a_reader_upgrades_the_store(self):
+        home = Path(self._tmp.name) / "home"
+        project = Path(self._tmp.name) / "project"
+        project.mkdir()
+        with mock.patch.dict(os.environ, {"JEVMORY_HOME": str(home)}):
+            self.db = store_path(os.path.realpath(project))
+            self.db.parent.mkdir(parents=True)
+            self._make_v2_store()
+            with self.assertRaises(SchemaVersionError) as refused:
+                connect_readonly(self.db)
+            command = re.search(r"jevmory (\S+) --project", str(refused.exception))
+            with contextlib.redirect_stdout(io.StringIO()):
+                main([command.group(1), "--project", str(project)])
+            connect_readonly(self.db).close()
 
 
 class FutureStoreTest(unittest.TestCase):
