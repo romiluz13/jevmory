@@ -10,7 +10,7 @@ fact is a **verbatim quote** graded by [TypeSafe Jev](https://typesafe.ai)'s
 calibrated confidence — and every number has a receipt.
 
 ```sh
-jevmory audit MEMORY.md
+python3 demo/run_demo.py
 ```
 
 ```
@@ -23,6 +23,11 @@ LINE  VERDICT      CONF  SUPP  CONTRA  CLAIM
 
 receipts: run 1 · 1 api calls · 838 tokens · evidence: 0 facts, 6 statements
 ```
+
+This is the scripted demo: its grades and token count are fixed in
+`demo/run_demo.py`, not measured. `jevmory audit MEMORY.md` prints the same
+kind of report about your own memory file. No accuracy result for a live
+model is published yet.
 
 ## The problem
 
@@ -118,9 +123,9 @@ python3 demo/run_demo.py
 
 A planted-error fixture: `demo/MEMORY.md` has 5 memory lines — 3 with
 planted errors contradicted by the evidence in `demo/transcript.jsonl`.
-Judgments are pinned offline, so the errors are guaranteed present and
-the demo costs nothing. The live `jevmory audit` produces exactly the
-output shown above, with real Jev judgments behind the numbers.
+Judgments are scripted, so the errors are always found and the demo costs
+nothing. It prints the report at the top of this page; it shows what a report
+looks like, not how well a real model does.
 
 ## How it works
 
@@ -173,15 +178,16 @@ Design laws and domain model: [docs/DOMAIN.md](docs/DOMAIN.md).
 - **Closed networks** — `--backend kev` grades against a local
   wire-compatible server (`$JEVMORY_KEV_ENDPOINT`, default
   `127.0.0.1:8009`); no key, no egress, opt-in still required.
-- **Benchmarks** — budget-capped live smoke and the planted-truth
-  fidelity benchmark: [docs/benchmarks/live-smoke.md](docs/benchmarks/live-smoke.md).
+- **Benchmarks** — the planted-truth benchmark covers only the offline part
+  so far; the live result is pending:
+  [docs/benchmarks/fidelity.md](docs/benchmarks/fidelity.md). How to run it:
+  [docs/benchmarks/live-smoke.md](docs/benchmarks/live-smoke.md).
 
 ## Status
 
 **Active.** 624 offline tests (the same `python -m unittest discover`
 CI runs on 3.10–3.13) — no network, no API key, FakeJev including
-adversarial mode. Modules M0–M7 complete; pipeline live-verified against
-the real Jev API (probe, capped distill, audit). v0.2: two-stage audit
+adversarial mode. Modules M0–M7 complete. v0.2: two-stage audit
 with deterministic memory matching, vintage receipts, and the `kev`
 local grading backend. v0.3: plug-and-play — a self-contained Claude Code
 plugin (marketplace + hooks + MCP tools + command), an agent-agnostic MCP
