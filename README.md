@@ -215,6 +215,12 @@ handshake, Codex capture, redaction, project separation and `--offline`.
 See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved, and
 [CHANGELOG.md](CHANGELOG.md) for history.
 
+## Also by me
+
+- [Memongo](https://github.com/romiluz13/Memongo): long-term memory for AI agents in one MongoDB.
+- [did-it-lie](https://github.com/romiluz13/did-it-lie): checks your agent's "tests pass" against the commands that really ran.
+- [cc10x](https://github.com/romiluz13/cc10x): build, debug, review and plan workflows for Claude Code that keep their evidence in files.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
