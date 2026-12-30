@@ -153,6 +153,22 @@ class ToolsTest(McpTestCase):
         self.assertIn("We use uv, never pip", text)
         self.assertIn("conf", text)
 
+    def test_recall_matches_plural_and_singular_forms(self):
+        self.seed(
+            "Remember that the test suite is stdlib unittest only.", now=T0
+        )
+        self.seed(
+            "python3 -m unittest discover is the only test command.", now=T1
+        )
+        plural = self._call("recall", query="tests",
+                            project=str(self.project))
+        self.assertIn("test suite", plural)
+        self.assertIn("test command", plural)
+        singular = self._call("recall", query="unittest",
+                              project=str(self.project))
+        self.assertIn("unittest", singular)
+        self.assertNotIn("nothing similar remembered", singular)
+
     def test_recall_no_match_is_honest(self):
         self.seed("We use uv, never pip.", now=T0)
         text = self._call("recall", query="kubernetes ingress",
