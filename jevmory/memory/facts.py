@@ -637,6 +637,20 @@ def find_code_duplicate(
 # --- FTS retrieval ------------------------------------------------------------
 
 
+def _plural_variants(token: str) -> list[str]:
+    """The token plus its simple English plural or singular form.
+
+    FTS5 matches whole tokens, so a query for "tests" misses a claim that
+    only says "test". Adding the other form lets recall find it; the
+    Jaccard re-rank still uses the original tokens.
+    """
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        return [token, token[:-1]]
+    if len(token) >= 3 and not token.endswith("s"):
+        return [token, token + "s"]
+    return [token]
+
+
 def retrieve_similar(
     conn: sqlite3.Connection,
     claim: str,
@@ -653,7 +667,12 @@ def retrieve_similar(
     tokens = claim_tokens(claim)
     if not tokens or k <= 0 or keep <= 0:
         return []
-    match = " OR ".join(f'"{token}"' for token in tokens)
+    match_terms: list[str] = []
+    for token in tokens:
+        for variant in _plural_variants(token):
+            if variant not in match_terms:
+                match_terms.append(variant)
+    match = " OR ".join(f'"{term}"' for term in match_terms)
     rows = conn.execute(
         "SELECT rowid FROM facts_fts WHERE facts_fts MATCH ? "
         "ORDER BY rank LIMIT ?",
