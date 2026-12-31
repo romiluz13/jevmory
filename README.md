@@ -5,6 +5,8 @@
 [![Status](https://img.shields.io/badge/status-active-brightgreen)](#status)
 [![License: MIT](https://img.shields.io/badge/License-MIT-informational)](LICENSE)
 
+[![jevmory MCP server](https://glama.ai/mcp/servers/romiluz13/jevmory/badges/score.svg)](https://glama.ai/mcp/servers/romiluz13/jevmory)
+
 Local, zero-dependency memory layer for coding agents. Every remembered
 fact is a **verbatim quote** graded by [TypeSafe Jev](https://typesafe.ai)'s
 calibrated confidence — and every number has a receipt.
